@@ -1,0 +1,6 @@
+/noctalia.d.luau
+/result
+/result-*
+/.direnv/
+__pycache__/
+*.pyc

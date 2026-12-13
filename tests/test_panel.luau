@@ -1,0 +1,190 @@
+--!nonstrict
+-- Unit tests for pangolin/panel.luau.
+
+local function publish(overrides)
+  local base = {
+    installed = true,
+    desktopClientInstalled = true,
+    available = true,
+    loading = false,
+    busy = false,
+    connected = true,
+    registered = true,
+    terminated = false,
+    loggedIn = true,
+    version = "0.4.2",
+    agent = "Pangolin Linux",
+    isDesktopAgent = true,
+    orgId = "example-team",
+    userEmail = "user@example.com",
+    dashboardUrl = "https://pangolin.example.com",
+    ipv4 = "100.90.128.4",
+    ipv4Addresses = { "100.90.128.4" },
+    dnsServers = { "100.96.128.1" },
+    routes = { "100.96.128.0/24", "100.90.128.0/24" },
+    mtu = 1280,
+    peers = {
+      {
+        id = "5",
+        siteId = 5,
+        name = "example-relay",
+        connected = true,
+        rtt = 12,
+        endpoint = "203.0.113.15:51820",
+        isRelay = true,
+        isLocal = false,
+      },
+      {
+        id = "6",
+        siteId = 6,
+        name = "office-direct",
+        connected = true,
+        rtt = 4,
+        endpoint = "198.51.100.10:51820",
+        isRelay = false,
+        isLocal = false,
+      },
+    },
+    onlineCount = 2,
+    peerCount = 2,
+    aliases = {
+      { host = "app.example.com", labels = { "prod", "web" } },
+      { host = "git.example.com", labels = { "infra", "ssh" } },
+      { host = "demo-relay.example.com", labels = {} },
+    },
+    aliasCount = 3,
+    clientConfig = {
+      loaded = true,
+      orgId = "example-team",
+      serverSettings = "fetched",
+      hasOrgOverrides = true,
+      items = {
+        ["up.override_dns"] = { key = "up.override_dns", effective = "true", source = "default", serverManaged = false },
+        ["up.tunnel_dns"] = { key = "up.tunnel_dns", effective = "false", source = "global", serverManaged = false },
+        ["up.prefer_local_routes"] = { key = "up.prefer_local_routes", effective = "true", source = "server", serverManaged = true },
+        ["up.exit_node_takes_precedence"] = { key = "up.exit_node_takes_precedence", effective = "false", source = "default", serverManaged = false },
+        ["up.mtu"] = { key = "up.mtu", effective = "1380", source = "org", serverManaged = false },
+        ["up.upstream_dns"] = { key = "up.upstream_dns", effective = "1.1.1.1", source = "org", serverManaged = false },
+        ["up.match_domains_dns"] = { key = "up.match_domains_dns", effective = "", source = "default", serverManaged = false },
+        ["up.exit_node_resource_id"] = { key = "up.exit_node_resource_id", effective = "42", source = "selected", serverManaged = false },
+      },
+    },
+    error = "",
+    updatedAt = 1700000000,
+    revision = 1,
+  }
+  if type(overrides) == "table" then
+    for k, v in pairs(overrides) do
+      base[k] = v
+    end
+  end
+  noctalia.state.set("pangolin.snapshot", base)
+end
+
+local function hasLabelText(root, needle)
+  local found = Mock.findNodes(root, function(n)
+    return n.type == "label" and type(n.props.text) == "string" and n.props.text:find(needle, 1, true) ~= nil
+  end)
+  return #found > 0
+end
+
+-- 1. Open panel with live-shaped Desktop Client snapshot + Open Client button.
+publish()
+onOpen(nil)
+Mock.assertTrue(Mock.panelRenderTree ~= nil, "panel rendered on open")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "refresh", "onOpen triggers refresh")
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "example-team"), "org rendered")
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.agent_desktop"), "Desktop Client badge rendered")
+
+local openClientBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.key == "open-desktop-client"
+end)
+Mock.assertEq(#openClientBtns, 1, "Open Client button shown for desktop agent")
+onOpenDesktopClient()
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "open_desktop_client", "open_desktop_client dispatched")
+
+-- 2. Search filtering with multi-term AND + !negation across host and labels.
+onFilterChange("example !web")
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "git.example.com"), "non-excluded alias kept")
+Mock.assertEq(hasLabelText(Mock.panelRenderTree, "app.example.com"), false, "!web excluded app.example.com")
+onClearFilter()
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "app.example.com"), "clear filter restores all")
+
+-- 3. Alias inline action closures (Copy, Open HTTPS, SSH).
+local copyBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.key == "copy-demo-relay.example.com"
+end)
+copyBtns[1].props.onClick()
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "copy", "copy action dispatched")
+
+-- 4. Sites tab renders peers (Relay/Direct) + routes + DNS + version.
+onTabSites()
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "example-relay"), "relay peer shown")
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "100.96.128.0/24"), "routes shown")
+
+-- 5. Config tab: toggles, server-managed lock, scope switch, MTU/DNS save, org/exit pickers, reset org.
+onTabConfig()
+local overrideToggle = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "toggle" and n.props.key == "toggle-up.override_dns"
+end)
+Mock.assertEq(#overrideToggle, 1, "override_dns toggle rendered")
+Mock.assertEq(overrideToggle[1].props.checked, true, "override_dns checked")
+Mock.assertEq(overrideToggle[1].props.enabled, true, "override_dns editable")
+
+local lockedToggle = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "toggle" and n.props.key == "toggle-up.prefer_local_routes"
+end)
+Mock.assertEq(#lockedToggle, 1, "prefer_local_routes toggle rendered")
+Mock.assertEq(lockedToggle[1].props.enabled, false, "server-managed setting disabled")
+
+onScopeOrg()
+overrideToggle[1].props.onChange("false")
+local cmd = noctalia.state.get("pangolin.cmd")
+Mock.assertEq(cmd.action, "config_set", "toggle dispatches config_set")
+Mock.assertEq(cmd.key, "up.override_dns", "config key")
+Mock.assertEq(cmd.value, false, "config bool value")
+Mock.assertEq(cmd.scope, "org", "uses selected org scope")
+
+onMtuChange("1400")
+onSaveMtu()
+cmd = noctalia.state.get("pangolin.cmd")
+Mock.assertEq(cmd.key, "up.mtu", "mtu key")
+Mock.assertEq(cmd.value, "1400", "mtu draft saved")
+
+onUpstreamDnsChange("9.9.9.9")
+onSaveUpstreamDns()
+Mock.assertEq(noctalia.state.get("pangolin.cmd").key, "up.upstream_dns", "upstream_dns key")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").value, "9.9.9.9", "upstream_dns saved")
+
+onMatchDomainsChange("*.lab.local")
+onSaveMatchDomains()
+Mock.assertEq(noctalia.state.get("pangolin.cmd").key, "up.match_domains_dns", "match_domains key")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").value, "*.lab.local", "match_domains saved")
+
+onResetOrgConfig()
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "config_reset", "config_reset dispatched")
+
+onSelectOrg()
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "select_org", "select_org dispatched")
+
+onSelectExitNode()
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "select_exit_node", "select_exit_node dispatched")
+
+-- 6. Feedback bar, Settings, Close, Logged-out & Missing CLI states.
+noctalia.state.set("pangolin.result", { requestId = "panel-99", ok = true, message = "Saved up.mtu" })
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "Saved up.mtu"), "feedback bar displays result")
+
+onSettings()
+Mock.assertEq(Mock.settingsOpened, 1, "settings button opens plugin settings")
+onCloseClicked()
+Mock.assertEq(Mock.panelClosed, 1, "close button closes panel")
+
+onOpen(nil)
+publish({ loggedIn = false, connected = false, aliases = {}, aliasCount = 0 })
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.logged_out_title"), "logged out card shown")
+
+publish({ installed = false, available = false, connected = false, loggedIn = false })
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.missing_title"), "missing CLI card shown")
+
+onClose()
+print("PASS: test_panel")

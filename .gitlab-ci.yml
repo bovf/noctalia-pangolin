@@ -1,0 +1,29 @@
+stages: [mirror]
+
+mirror:main:
+  stage: mirror
+  tags: [kubernetes]
+  image:
+    name: alpine/git:2.56.1@sha256:e4b3f90659bd0bb4f68a3ebbefe976ec5d7b65e9299ec7f11448ecb876b719ec
+    entrypoint: [""]
+  resource_group: main-mirror-push
+  timeout: 15m
+  variables:
+    GIT_STRATEGY: clone
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main" && $CI_COMMIT_REF_PROTECTED == "true"'
+  script:
+    - |
+      set +x
+      set -eu
+      : "${GITHUB_TOKEN:?missing protected GITHUB_TOKEN}" "${CODEBERG_TOKEN:?missing protected CODEBERG_TOKEN}"
+      export GIT_TERMINAL_PROMPT=0
+      # Serve just this push from the job environment, without secrets in URLs or git config.
+      push_main() {
+        git -c credential.helper= -c http.followRedirects=false \
+          -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "password=%s\n" "$PUSH_TOKEN"; fi; }; f' \
+          push "$1" "$CI_COMMIT_SHA:refs/heads/main"
+      }
+      PUSH_TOKEN="$GITHUB_TOKEN" push_main https://x-access-token@github.com/bovf/noctalia-pangolin.git
+      PUSH_TOKEN="$CODEBERG_TOKEN" push_main https://bovfbovf@codeberg.org/bovfbovf/noctalia-pangolin.git
