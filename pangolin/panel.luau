@@ -211,10 +211,12 @@ local function headerSection()
   end
 
   local rowChildren = {
-    ui.glyph({
-      name = "shield",
-      size = 18,
-      color = snapshot.connected and "primary" or "on_surface_variant",
+    ui.image({
+      path = noctalia.isDarkMode() and "icons/pangolin-dark.svg" or "icons/pangolin-light.svg",
+      width = 18,
+      height = 18,
+      fit = "contain",
+      opacity = snapshot.connected and 1 or 0.7,
     }),
     ui.label({
       text = tr("title"),

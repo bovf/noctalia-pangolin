@@ -92,6 +92,10 @@ end
 publish()
 onOpen(nil)
 Mock.assertTrue(Mock.panelRenderTree ~= nil, "panel rendered on open")
+local icon = Mock.panelRenderTree.children[1].children[1]
+Mock.assertEq(icon.type, "image", "panel header uses the Pangolin icon")
+Mock.assertEq(icon.props.path, "icons/pangolin-dark.svg", "dark panel icon")
+Mock.assertEq(icon.props.opacity, 1, "connected icon at full opacity")
 Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "refresh", "onOpen triggers refresh")
 Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "example-team"), "org rendered")
 Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.agent_desktop"), "Desktop Client badge rendered")
@@ -180,7 +184,11 @@ onCloseClicked()
 Mock.assertEq(Mock.panelClosed, 1, "close button closes panel")
 
 onOpen(nil)
+Mock.darkMode = false
 publish({ loggedIn = false, connected = false, aliases = {}, aliasCount = 0 })
+icon = Mock.panelRenderTree.children[1].children[1]
+Mock.assertEq(icon.props.path, "icons/pangolin-light.svg", "light panel icon")
+Mock.assertEq(icon.props.opacity, 0.7, "disconnected icon is dimmed")
 Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.logged_out_title"), "logged out card shown")
 
 publish({ installed = false, available = false, connected = false, loggedIn = false })

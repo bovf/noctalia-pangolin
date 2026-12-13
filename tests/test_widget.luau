@@ -33,6 +33,10 @@ publish()
 
 Mock.assertEq(Mock.barVisible, true, "visible by default")
 Mock.assertEq(Mock.barRenderTree.type, "row", "horizontal uses ui.row")
+local icon = Mock.barRenderTree.children[1]
+Mock.assertEq(icon.type, "image", "bar starts with the Pangolin icon")
+Mock.assertEq(icon.props.path, "icons/pangolin-dark.svg", "dark bar icon")
+Mock.assertEq(icon.props.opacity, 1, "connected icon at full opacity")
 local labels = Mock.findNodes(Mock.barRenderTree, function(n) return n.type == "label" end)
 Mock.assertEq(#labels, 1, "peer count label rendered")
 Mock.assertEq(labels[1].props.text, "1/2", "peer count text")
@@ -51,9 +55,11 @@ Mock.assertEq(Mock.barTooltip[5].value, "4", "resources tooltip")
 
 -- 2. Vertical bar + show_counts=false.
 Mock.setVertical(true)
+Mock.darkMode = false
 Mock.setConfig("show_counts", false)
 update()
 Mock.assertEq(Mock.barRenderTree.type, "column", "vertical uses ui.column")
+Mock.assertEq(Mock.barRenderTree.children[1].props.path, "icons/pangolin-light.svg", "light bar icon")
 labels = Mock.findNodes(Mock.barRenderTree, function(n) return n.type == "label" end)
 Mock.assertEq(#labels, 0, "counts hidden when show_counts=false")
 
@@ -64,6 +70,7 @@ Mock.assertEq(Mock.barVisible, false, "hidden when healthy")
 
 publish({ connected = false, ipv4 = "", onlineCount = 0 })
 Mock.assertEq(Mock.barVisible, true, "visible when disconnected")
+Mock.assertTrue(Mock.barRenderTree.children[1].props.opacity < 1, "disconnected icon is dimmed")
 boxes = Mock.findNodes(Mock.barRenderTree, function(n) return n.type == "box" end)
 Mock.assertEq(boxes[1].props.fill, "on_surface_variant", "neutral dot when flag_problem=false")
 

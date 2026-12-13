@@ -24,7 +24,7 @@ The optional `pangolin-client` command enables the **Open Client** button when t
 
 ## Usage
 
-Add `bovf/pangolin:bar` to your bar in Noctalia Settings. Left-click the shield to toggle the panel or right-click to refresh. You can also bind this command to a key:
+Add `bovf/pangolin:bar` to your bar in Noctalia Settings. Left-click the Pangolin icon to toggle the panel or right-click to refresh. You can also bind this command to a key:
 
 ```sh
 noctalia msg panel-toggle bovf/pangolin:panel
@@ -72,7 +72,7 @@ For example, `/pg git` lets you copy a matching hostname. Use `/pg ssh git` to c
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `show_counts` | `bool` | `true` | Show online and total peer counts beside the shield when status is available. |
+| `show_counts` | `bool` | `true` | Show online and total peer counts beside the icon when status is available. |
 | `hide_when_healthy` | `bool` | `false` | Hide the widget while the tunnel is connected and reports no errors. |
 | `flag_problem` | `bool` | `false` | Use the error color for the status dot if the CLI is missing, the tunnel is disconnected, or the service reports an error. |
 

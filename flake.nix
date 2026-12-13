@@ -103,6 +103,15 @@
             PY
             touch "$out"
           '';
+
+          publish-ci-tests = pkgs.runCommand "pangolin-publish-ci-tests" {
+            nativeBuildInputs = [ pythonEnv pkgs.git ];
+          } ''
+            export HOME="$TMPDIR"
+            python3 ${./.}/scripts/publish-community-pr.py --repo-root ${./.} --validate-only
+            python3 -m unittest discover -s ${./.}/tests -p 'test_publish_ci.py' -v
+            touch "$out"
+          '';
         }
       );
 

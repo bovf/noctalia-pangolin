@@ -1,6 +1,6 @@
 # Pangolin for Noctalia
 
-See your Pangolin tunnel status in the Noctalia bar. Click the shield to check which sites are online, how they connect, and which routes the tunnel uses.
+See your Pangolin tunnel status in the Noctalia bar. Click the Pangolin icon to check which sites are online, how they connect, and which routes the tunnel uses.
 
 The launcher searches private resources by hostname or label. For example, type `/pg ssh git` and select a match to start an SSH session. Use `/pg open git` to open the same resource in your browser.
 

@@ -105,9 +105,12 @@ local function render()
   end
 
   local children = {
-    ui.glyph({
-      name = "shield",
-      color = not connected and "on_surface_variant" or nil,
+    ui.image({
+      path = noctalia.isDarkMode() and "icons/pangolin-dark.svg" or "icons/pangolin-light.svg",
+      width = 16,
+      height = 16,
+      fit = "contain",
+      opacity = connected and 1 or 0.7,
     }),
   }
 

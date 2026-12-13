@@ -183,7 +183,7 @@
       "label": "Refresh interval (seconds)"
     },
     "show_counts": {
-      "description": "Show online/total site peer counts beside the shield icon in the bar.",
+      "description": "Show online and total peer counts beside the Pangolin icon in the bar.",
       "label": "Show peer counts"
     },
     "ssh_user": {

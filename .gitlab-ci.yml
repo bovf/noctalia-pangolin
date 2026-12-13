@@ -1,8 +1,24 @@
-stages: [mirror]
+stages: [validate, mirror, publish]
+
+validate:plugin:
+  stage: validate
+  tags: [kubernetes]
+  image:
+    name: python:3.13-bookworm@sha256:24350ce1cdf71fde4eb3d42047cb2e822b461d9ec32308138e0fec7d450c4135
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  script:
+    - python3 scripts/publish-community-pr.py --validate-only
+    - python3 -m unittest discover -s tests -p 'test_publish_ci.py' -v
 
 mirror:main:
   stage: mirror
   tags: [kubernetes]
+  needs: []
   image:
     name: alpine/git:2.56.1@sha256:e4b3f90659bd0bb4f68a3ebbefe976ec5d7b65e9299ec7f11448ecb876b719ec
     entrypoint: [""]
@@ -27,3 +43,80 @@ mirror:main:
       }
       PUSH_TOKEN="$GITHUB_TOKEN" push_main https://x-access-token@github.com/bovf/noctalia-pangolin.git
       PUSH_TOKEN="$CODEBERG_TOKEN" push_main https://bovfbovf@codeberg.org/bovfbovf/noctalia-pangolin.git
+
+publish:community-pr:dry-run:
+  stage: publish
+  tags: [kubernetes]
+  needs: [validate:plugin]
+  image:
+    name: python:3.13-bookworm@sha256:24350ce1cdf71fde4eb3d42047cb2e822b461d9ec32308138e0fec7d450c4135
+  resource_group: community-plugins-publish
+  timeout: 10m
+  variables:
+    UPSTREAM_REPO: "noctalia-dev/community-plugins"
+    UPSTREAM_BRANCH: "main"
+    COMMUNITY_SYNC_BRANCH: "sync/pangolin"
+    SOURCE_REPO_URL: "https://github.com/bovf/noctalia-pangolin"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: manual
+      allow_failure: true
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+      allow_failure: true
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
+      when: manual
+      allow_failure: true
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+      allow_failure: true
+  script:
+    - |
+      set -eu
+      python3 scripts/publish-community-pr.py \
+        --dry-run \
+        --preview-out community-pr-preview.md
+  artifacts:
+    name: "community-pr-preview-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - community-pr-preview.md
+    expire_in: 7 days
+    when: always
+
+publish:community-pr:
+  stage: publish
+  tags: [kubernetes]
+  needs: [validate:plugin]
+  image:
+    name: python:3.13-bookworm@sha256:24350ce1cdf71fde4eb3d42047cb2e822b461d9ec32308138e0fec7d450c4135
+  resource_group: community-plugins-publish
+  timeout: 10m
+  variables:
+    UPSTREAM_REPO: "noctalia-dev/community-plugins"
+    UPSTREAM_BRANCH: "main"
+    COMMUNITY_SYNC_BRANCH: "sync/pangolin"
+    SOURCE_REPO_URL: "https://github.com/bovf/noctalia-pangolin"
+    DRY_RUN: "false"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_COMMIT_REF_PROTECTED == "true"'
+      when: manual
+      allow_failure: true
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && $CI_COMMIT_REF_PROTECTED == "true"'
+      when: manual
+      allow_failure: true
+  script:
+    - |
+      set +x
+      set -eu
+      if [ "${DRY_RUN:-true}" != "true" ]; then
+        : "${COMMUNITY_FORK_REPO:?missing COMMUNITY_FORK_REPO (e.g. bovf/community-plugins)}"
+        : "${COMMUNITY_PR_TOKEN:?missing protected COMMUNITY_PR_TOKEN}"
+      fi
+      python3 scripts/publish-community-pr.py \
+        --preview-out community-pr-preview.md
+  artifacts:
+    name: "community-pr-result-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - community-pr-preview.md
+    expire_in: 7 days
+    when: always

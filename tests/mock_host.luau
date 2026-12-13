@@ -39,6 +39,7 @@ Mock = {
   runInTerminalCalls = {},
   barRenderTree = nil,
   barVisible = true,
+  darkMode = true,
   barTooltip = nil,
   panelRenderTree = nil,
   panelClosed = 0,
@@ -305,6 +306,7 @@ ui = {
   box = makeUiNode("box"),
   label = makeUiNode("label"),
   glyph = makeUiNode("glyph"),
+  image = makeUiNode("image"),
   button = makeUiNode("button"),
   input = makeUiNode("input"),
   toggle = makeUiNode("toggle"),
@@ -374,6 +376,9 @@ launcher = {
 }
 
 noctalia = {
+  isDarkMode = function()
+    return Mock.darkMode
+  end,
   log = function(msg)
     table.insert(Mock.logs, tostring(msg))
   end,
