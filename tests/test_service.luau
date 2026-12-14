@@ -242,12 +242,35 @@ Mock.assertEq(snap.loggedIn, true, "logged back in")
 Mock.assertEq(snap.aliasCount, 3, "aliases fetched immediately on login")
 Mock.assertEq(snap.clientConfig.loaded, true, "effective config fetched immediately on login")
 
--- 5. Standalone CLI elevation: pkexec preserves SUDO_USER/HOME/PATH via env; down handles non-TTY spinner error.
+-- 5. Standalone CLI elevation: pkexec uses fixed system PATH + trusted root-owned binary;
+--    custom pangolin_bin is restricted to unprivileged actions and elevation = none.
 local lastActionArgv = nil
 local cliRunning = true
+local statBehavior = "root_ok" -- "root_ok" | "nix_symlink" | "user_owned" | "group_writable"
+
+local function handleStat(argv, cb)
+  if statBehavior == "nix_symlink" then
+    if argv[2] == "-L" then
+      cb({ exitCode = 0, stdout = "0:555:directory\n0:555:regular file\n", stderr = "" })
+    else
+      cb({ exitCode = 0, stdout = "0:555:directory\n0:777:symbolic link\n", stderr = "" })
+    end
+  elseif statBehavior == "user_owned" then
+    cb({ exitCode = 0, stdout = "0:755:directory\n1000:755:regular file\n", stderr = "" })
+  elseif statBehavior == "group_writable" then
+    cb({ exitCode = 0, stdout = "0:775:directory\n0:755:regular file\n", stderr = "" })
+  else
+    cb({ exitCode = 0, stdout = "0:755:directory\n0:755:regular file\n", stderr = "" })
+  end
+  return true
+end
+
 Mock.setRunAsyncHandler(function(argv, cb)
   local key = argvKey(argv)
-  if argv[1] == "pkexec" or argv[1] == "sudo" or argv[2] == "down" or argv[2] == "up" or argv[2] == "reset-dns" then
+  if argv[1] == "/usr/bin/stat" or argv[1] == "/run/current-system/sw/bin/stat" then
+    return handleStat(argv, cb)
+  end
+  if argv[1] == "/usr/bin/pkexec" or argv[1] == "/usr/bin/sudo" or argv[2] == "down" or argv[2] == "up" or argv[2] == "reset-dns" then
     lastActionArgv = argv
     if key:find(" down", 1, true) ~= nil then
       cliRunning = false
@@ -256,17 +279,17 @@ Mock.setRunAsyncHandler(function(argv, cb)
       return true
     end
     cb({ exitCode = 0, stdout = "", stderr = "" })
-  elseif key == "pangolin status --json" then
+  elseif argv[2] == "status" and argv[3] == "--json" then
     if cliRunning then
       cb({ exitCode = 0, stdout = CLI_STATUS_JSON, stderr = "" })
     else
       cb({ exitCode = 0, stdout = "No client is currently running\n", stderr = "" })
     end
-  elseif key == "pangolin auth status" then
+  elseif argv[2] == "auth" and argv[3] == "status" then
     cb({ exitCode = 0, stdout = LIVE_AUTH_OK, stderr = "" })
-  elseif key == "pangolin list aliases -L" then
+  elseif argv[2] == "list" and argv[3] == "aliases" then
     cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
-  elseif key == "pangolin config effective --json" then
+  elseif argv[2] == "config" and argv[3] == "effective" then
     cb({ exitCode = 0, stdout = LIVE_CONFIG_JSON, stderr = "" })
   end
   return true
@@ -274,26 +297,73 @@ end)
 
 update()
 Mock.assertEq(noctalia.state.get("pangolin.snapshot").isDesktopAgent, false, "CLI tunnel active")
+
+-- Even with a custom user pangolin_bin and user-writable desktop PATH, pkexec/sudo MUST use
+-- a root-owned system binary and fixed system PATH.
+Mock.setEnv("PATH", "/home/dev/.local/bin:/home/dev/.nix-profile/bin:/run/current-system/sw/bin")
+Mock.setFileExists("/home/dev/.local/bin/pangolin", true)
+Mock.setConfig("pangolin_bin", "/home/dev/.local/bin/pangolin")
 Mock.setConfig("elevation", "pkexec")
 noctalia.state.set("pangolin.cmd", { action = "down", requestId = "panel-down-tty" })
 Mock.assertEq(
   table.concat(lastActionArgv, " "),
-  "pkexec env SUDO_USER=dev HOME=/home/dev PATH=/home/dev/.nix-profile/bin:/run/current-system/sw/bin pangolin down",
-  "pkexec preserves SUDO_USER/HOME/PATH via env"
+  "/usr/bin/pkexec /usr/bin/env SUDO_USER=dev HOME=/home/dev PATH=/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/pangolin down",
+  "pkexec uses fixed system PATH and trusted root-owned pangolin binary"
 )
 Mock.assertEq(noctalia.state.get("pangolin.result").ok, true, "down succeeds despite Bubble Tea /dev/tty error when tunnel stopped")
 Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.down", "down ok message")
 
 Mock.setConfig("elevation", "sudo")
 onIpc("up")
-Mock.assertEq(table.concat(lastActionArgv, " "), "sudo -n pangolin up --silent", "sudo elevation")
+Mock.assertEq(table.concat(lastActionArgv, " "), "/usr/bin/sudo -n /usr/bin/pangolin up --silent", "sudo uses trusted absolute pangolin binary")
 
+-- NixOS /run/current-system/sw/bin/pangolin root-owned symlink to root-owned store target is accepted.
+Mock.setFileExists("/run/current-system/sw/bin/pangolin", true)
+statBehavior = "nix_symlink"
+Mock.setConfig("elevation", "pkexec")
+onIpc("up")
+Mock.assertEq(
+  table.concat(lastActionArgv, " "),
+  "/usr/bin/pkexec /usr/bin/env SUDO_USER=dev HOME=/home/dev PATH=/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /run/current-system/sw/bin/pangolin up --silent",
+  "NixOS system profile symlink accepted when root-owned"
+)
+Mock.setFileExists("/run/current-system/sw/bin/pangolin", false)
+
+-- Non-root or group/world-writable candidate is rejected without invoking pkexec.
+lastActionArgv = nil
+statBehavior = "user_owned"
+onIpc("up")
+Mock.assertEq(lastActionArgv, nil, "non-root binary rejected before pkexec")
+Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "untrusted binary returns error")
+Mock.assertTrue(
+  noctalia.state.get("pangolin.result").message:find("result.privileged_bin_untrusted", 1, true) ~= nil,
+  "untrusted binary error message"
+)
+
+statBehavior = "group_writable"
+onIpc("up")
+Mock.assertEq(lastActionArgv, nil, "group-writable parent rejected before pkexec")
+
+-- Missing system binary is rejected even when custom user pangolin_bin exists.
+statBehavior = "root_ok"
+Mock.setFileExists("/usr/bin/pangolin", false)
+onIpc("up")
+Mock.assertEq(lastActionArgv, nil, "custom user pangolin_bin never elevated via pkexec")
+Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.privileged_bin_missing", "missing trusted binary message")
+
+-- Custom pangolin_bin still works for unprivileged elevation = none.
 Mock.setConfig("elevation", "none")
 onIpc("reset-dns")
-Mock.assertEq(table.concat(lastActionArgv, " "), "pangolin reset-dns", "none elevation")
+Mock.assertEq(table.concat(lastActionArgv, " "), "/home/dev/.local/bin/pangolin reset-dns", "none elevation honors custom pangolin_bin")
+
+-- Restore defaults for subsequent tests.
+Mock.setFileExists("/usr/bin/pangolin", true)
+Mock.setConfig("pangolin_bin", "")
+Mock.setConfig("elevation", "pkexec")
 
 -- 6. Client config_set, config_reset, select_org, select_exit_node, and validation.
 local lastConfigArgv = nil
+local authStdout = LIVE_AUTH_OK
 Mock.setRunAsyncHandler(function(argv, cb)
   local key = argvKey(argv)
   if argv[2] == "config" and (argv[3] == "set" or argv[3] == "reset") then
@@ -302,7 +372,7 @@ Mock.setRunAsyncHandler(function(argv, cb)
   elseif key == "pangolin status --json" then
     cb({ exitCode = 1, stdout = "", stderr = "not running" })
   elseif key == "pangolin auth status" then
-    cb({ exitCode = 0, stdout = LIVE_AUTH_OK, stderr = "" })
+    cb({ exitCode = 0, stdout = authStdout, stderr = "" })
   elseif key == "pangolin list aliases -L" then
     cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
   elseif key == "pangolin config effective --json" then
@@ -315,8 +385,8 @@ noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.override_d
 Mock.assertEq(table.concat(lastConfigArgv, " "), "pangolin config set up.override_dns false --global", "config_set bool global")
 Mock.assertEq(noctalia.state.get("pangolin.result").ok, true, "config_set ok")
 
-noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.mtu", value = "1420", scope = "org", requestId = "panel-c2" })
-Mock.assertEq(table.concat(lastConfigArgv, " "), "pangolin config set up.mtu 1420 --org example-team", "config_set mtu org")
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.mtu", value = "1420", scope = "org", orgId = "example-team", requestId = "panel-c2" })
+Mock.assertEq(table.concat(lastConfigArgv, " "), "pangolin config set up.mtu 1420 --org example-team", "config_set mtu org with matching orgId")
 
 noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.upstream_dns", value = "1.1.1.1, 9.9.9.9", scope = "global", requestId = "panel-c3" })
 Mock.assertEq(table.concat(lastConfigArgv, " "), "pangolin config set up.upstream_dns 1.1.1.1,9.9.9.9 --global", "config_set upstream_dns normalized")
@@ -324,20 +394,58 @@ Mock.assertEq(table.concat(lastConfigArgv, " "), "pangolin config set up.upstrea
 noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.match_domains_dns", value = "*.internal.lan", scope = "global", requestId = "panel-c4" })
 Mock.assertEq(table.concat(lastConfigArgv, " "), "pangolin config set up.match_domains_dns *.internal.lan --global", "config_set match_domains")
 
-noctalia.state.set("pangolin.cmd", { action = "config_reset", requestId = "panel-c5" })
-Mock.assertEq(table.concat(lastConfigArgv, " "), "pangolin config reset --org example-team", "config_reset org")
+noctalia.state.set("pangolin.cmd", { action = "config_reset", orgId = "example-team", requestId = "panel-c5" })
+Mock.assertEq(table.concat(lastConfigArgv, " "), "pangolin config reset --org example-team", "config_reset org with matching orgId")
+
+-- Org-scoped writes MUST fail closed (never silently fall back to --global).
+lastConfigArgv = nil
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.mtu", value = "1400", scope = "org", requestId = "panel-org-missing" })
+Mock.assertEq(lastConfigArgv, nil, "org config_set without orgId rejected")
+Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.invalid_config_org", "missing orgId error")
+
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.mtu", value = "1400", scope = "org", orgId = "-bad", requestId = "panel-org-invalid" })
+Mock.assertEq(lastConfigArgv, nil, "org config_set with invalid orgId rejected")
+Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.invalid_config_org", "invalid orgId error")
+
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.mtu", value = "1400", scope = "org", orgId = "other-team", requestId = "panel-org-stale" })
+Mock.assertEq(lastConfigArgv, nil, "org config_set with stale orgId rejected")
+Mock.assertTrue(
+  noctalia.state.get("pangolin.result").message:find("result.stale_config_org", 1, true) ~= nil,
+  "stale orgId error"
+)
+
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.mtu", value = "1400", scope = "", requestId = "panel-scope-empty" })
+Mock.assertEq(lastConfigArgv, nil, "empty scope rejected instead of defaulting to global")
+Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.invalid_config_scope", "invalid scope error")
+
+noctalia.state.set("pangolin.cmd", { action = "config_reset", orgId = "other-team", requestId = "panel-reset-stale" })
+Mock.assertEq(lastConfigArgv, nil, "stale config_reset rejected")
+
+-- If the service loses its active orgId, an org-scoped save MUST still be rejected (not written globally).
+authStdout = "Status: logged in\n@ https://pangolin.example.com\n\nUser: user@example.com\n"
+update()
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").orgId, "", "service orgId cleared")
+lastConfigArgv = nil
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.override_dns", value = false, scope = "org", orgId = "example-team", requestId = "panel-org-gone" })
+Mock.assertEq(lastConfigArgv, nil, "org config_set rejected when service has no active orgId")
+Mock.assertTrue(
+  noctalia.state.get("pangolin.result").message:find("result.stale_config_org", 1, true) ~= nil,
+  "cleared orgId returns stale_config_org"
+)
+authStdout = LIVE_AUTH_OK
+update()
 
 -- Invalid config keys & values rejected without spawning subprocesses.
 lastConfigArgv = nil
-noctalia.state.set("pangolin.cmd", { action = "config_set", key = "session_cookie_name", value = "evil", requestId = "panel-bad1" })
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "session_cookie_name", value = "evil", scope = "global", requestId = "panel-bad1" })
 Mock.assertEq(lastConfigArgv, nil, "disallowed config key blocked")
 Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.invalid_config_key", "invalid key message")
 
-noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.mtu", value = "100", requestId = "panel-bad2" })
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.mtu", value = "100", scope = "global", requestId = "panel-bad2" })
 Mock.assertEq(lastConfigArgv, nil, "out-of-range mtu blocked")
 Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "out-of-range mtu rejected")
 
-noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.upstream_dns", value = "1.1.1.1;rm -rf /", requestId = "panel-bad3" })
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.upstream_dns", value = "1.1.1.1;rm -rf /", scope = "global", requestId = "panel-bad3" })
 Mock.assertEq(lastConfigArgv, nil, "unsafe upstream_dns blocked")
 
 -- Terminal pickers for org and exit node.

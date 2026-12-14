@@ -48,6 +48,7 @@ local snapshot = noctalia.state.get(STATE_KEY) or {
 
 local tab = "resources" -- "resources" | "sites" | "config"
 local configScope = "global" -- "global" | "org"
+local configOrgId = ""
 local filterText = ""
 local filterKey = 0
 local configInputRev = 0
@@ -85,6 +86,37 @@ end
 
 local function lower(s)
   return string.lower(tostring(s or ""))
+end
+
+local function currentOrgId()
+  if type(snapshot.orgId) ~= "string" then
+    return ""
+  end
+  return noctalia.string.trim(snapshot.orgId)
+end
+
+local function reconcileConfigScope()
+  local activeOrg = currentOrgId()
+  if configScope == "org" then
+    if activeOrg == "" or configOrgId == "" or configOrgId ~= activeOrg then
+      configScope = "global"
+      configOrgId = ""
+    end
+  elseif configOrgId ~= "" then
+    configOrgId = ""
+  end
+end
+
+local function sendConfigSet(keyName, value)
+  local payload = {
+    key = keyName,
+    value = value,
+    scope = configScope,
+  }
+  if configScope == "org" then
+    payload.orgId = configOrgId
+  end
+  send("config_set", payload)
 end
 
 local function cfgItem(key)
@@ -773,11 +805,7 @@ local function configToggleRow(keyName, titleText, descText)
       checked = checked,
       enabled = not busy and not locked,
       onChange = function(val)
-        send("config_set", {
-          key = keyName,
-          value = val == "true",
-          scope = configScope,
-        })
+        sendConfigSet(keyName, val == "true")
       end,
     }),
   })
@@ -842,8 +870,9 @@ local function configTabBody()
     return emptyState("loader", tr("panel.loading"))
   end
 
+  reconcileConfigScope()
   local busy = snapshot.busy == true
-  local hasOrg = type(snapshot.orgId) == "string" and snapshot.orgId ~= ""
+  local hasOrg = currentOrgId() ~= ""
   local exitItem = cfgItem("up.exit_node_resource_id")
   local exitLabel = exitItem.effective ~= ""
     and tr("panel.config.exit_active", { id = exitItem.effective })
@@ -1127,6 +1156,7 @@ noctalia.state.watch(STATE_KEY, function(value)
     return
   end
   snapshot = value
+  reconcileConfigScope()
   syncConfigDrafts()
   if panelOpen then
     render()
@@ -1154,6 +1184,7 @@ function onOpen(_context)
   local current = noctalia.state.get(STATE_KEY)
   if type(current) == "table" then
     snapshot = current
+    reconcileConfigScope()
     syncConfigDrafts()
   end
   send("refresh")
@@ -1223,21 +1254,33 @@ end
 function onTabConfig()
   if tab ~= "config" then
     tab = "config"
+    reconcileConfigScope()
     syncConfigDrafts()
     render()
   end
 end
 
 function onScopeGlobal()
-  if configScope ~= "global" then
+  if configScope ~= "global" or configOrgId ~= "" then
     configScope = "global"
+    configOrgId = ""
     render()
   end
 end
 
 function onScopeOrg()
-  if configScope ~= "org" then
+  local activeOrg = currentOrgId()
+  if activeOrg == "" then
+    if configScope ~= "global" or configOrgId ~= "" then
+      configScope = "global"
+      configOrgId = ""
+      render()
+    end
+    return
+  end
+  if configScope ~= "org" or configOrgId ~= activeOrg then
     configScope = "org"
+    configOrgId = activeOrg
     render()
   end
 end
@@ -1251,7 +1294,11 @@ function onSelectExitNode()
 end
 
 function onResetOrgConfig()
-  send("config_reset")
+  local activeOrg = currentOrgId()
+  if activeOrg == "" then
+    return
+  end
+  send("config_reset", { orgId = activeOrg })
 end
 
 function onMtuChange(value)
@@ -1262,7 +1309,7 @@ function onSaveMtu(value)
   if type(value) == "string" then
     mtuDraft = value
   end
-  send("config_set", { key = "up.mtu", value = mtuDraft, scope = configScope })
+  sendConfigSet("up.mtu", mtuDraft)
 end
 
 function onUpstreamDnsChange(value)
@@ -1273,7 +1320,7 @@ function onSaveUpstreamDns(value)
   if type(value) == "string" then
     upstreamDnsDraft = value
   end
-  send("config_set", { key = "up.upstream_dns", value = upstreamDnsDraft, scope = configScope })
+  sendConfigSet("up.upstream_dns", upstreamDnsDraft)
 end
 
 function onMatchDomainsChange(value)
@@ -1284,7 +1331,7 @@ function onSaveMatchDomains(value)
   if type(value) == "string" then
     matchDomainsDraft = value
   end
-  send("config_set", { key = "up.match_domains_dns", value = matchDomainsDraft, scope = configScope })
+  sendConfigSet("up.match_domains_dns", matchDomainsDraft)
 end
 
 function onFilterChange(value)

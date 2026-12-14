@@ -64,7 +64,7 @@ For example, `/pg git` lets you copy a matching hostname. Use `/pg ssh git` to c
 | `refresh_interval` | `int` | `10` | Seconds between checks for status, aliases, and configuration. Range: 3 to 120. |
 | `elevation` | `select` | `pkexec` | How to run `up`, `down`, and `reset-dns`: `pkexec`, `sudo`, or `none`. |
 | `notify_on_state_change` | `bool` | `true` | Send a desktop notification when the tunnel connects or disconnects. |
-| `pangolin_bin` | `string` | `pangolin` | Command name or absolute path to the Pangolin CLI. |
+| `pangolin_bin` | `string` | `pangolin` | Command name or absolute path to the Pangolin CLI for unprivileged actions (and `elevation = none`). Elevated `pkexec`/`sudo` actions always use a root-owned system binary. |
 | `dashboard_url` | `string` | `""` | Override the dashboard URL. Leave empty to use the URL from `pangolin auth status`. |
 | `ssh_user` | `string` | `""` | Username for `pangolin ssh`. Leave empty to pass just the hostname. |
 
@@ -93,6 +93,6 @@ When `pangolin status --json` reports `agent: "Pangolin Linux"` on a connected t
 
 In a non-TTY session, `pangolin down` can report a terminal error after the tunnel has stopped. The service checks `pangolin status --json` before reporting a failure.
 
-Background commands use direct argv execution with no shell interpolation. The plugin quotes each argument separately for interactive terminal commands. With `pkexec`, it uses `env` when available to set `SUDO_USER` from `USER` and preserve `HOME` and `PATH` so the CLI can find your configuration and resolver tools.
+Background commands use direct argv execution with no shell interpolation. The plugin quotes each argument separately for interactive terminal commands. For privileged `pkexec` and `sudo` actions, the plugin resolves only a verified, root-owned, non-writable system `pangolin` binary (`/run/current-system/sw/bin/pangolin`, `/usr/bin/pangolin`, `/usr/sbin/pangolin`, `/usr/local/bin/pangolin`, or `/usr/local/sbin/pangolin`) and runs `pkexec` with a fixed root-owned system `PATH` rather than the desktop session's `PATH`. Custom `pangolin_bin` values are used only for unprivileged queries, config edits, terminal helpers, and `elevation = none`.
 
 The plugin itself writes no files and stores no credentials. It reads aliases with `pangolin list aliases -L` and settings with `pangolin config effective --json`. It never runs `pangolin config show`. When you save or reset settings, `pangolin config set` or `pangolin config reset` writes the changes as your user, without elevation.

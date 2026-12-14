@@ -134,6 +134,8 @@
     "failed": "Action failed: {error}",
     "https_opened": "Opening https://{host}",
     "invalid_config_key": "Unsupported Pangolin config key.",
+    "invalid_config_org": "No valid organization ID was provided for this organization-scoped change.",
+    "invalid_config_scope": "Invalid configuration write scope.",
     "invalid_config_value": "Invalid value for {key}.",
     "invalid_host": "Invalid hostname.",
     "invalid_url": "Invalid dashboard URL (must start with http:// or https://).",
@@ -141,10 +143,13 @@
     "login_started": "Opening pangolin login in terminal...",
     "missing": "pangolin CLI was not found on PATH.",
     "no_dashboard_url": "No dashboard URL available. Log in or set Dashboard URL in Settings.",
+    "privileged_bin_missing": "Privileged tunnel actions require a system-installed pangolin binary (for example /usr/bin/pangolin or /run/current-system/sw/bin/pangolin).",
+    "privileged_bin_untrusted": "Refused to elevate {path}: privileged actions require a root-owned, non-writable executable.",
     "reset_dns": "DNS overrides cleared",
     "select_exit_started": "Opening exit node selector in terminal...",
     "select_org_started": "Opening organization selector in terminal...",
     "ssh_started": "Opening SSH to {target}...",
+    "stale_config_org": "Organization '{org}' is no longer active; refresh and retry.",
     "up": "Tunnel connected",
     "xdg_open_missing": "xdg-open was not found on PATH."
   },
@@ -175,7 +180,7 @@
       "label": "Notify on state change"
     },
     "pangolin_bin": {
-      "description": "Command name or absolute path to the pangolin CLI binary.",
+      "description": "Command name or absolute path to the pangolin CLI for unprivileged actions (or elevation = none). Elevated pkexec/sudo actions always use a root-owned system binary.",
       "label": "Pangolin binary"
     },
     "refresh_interval": {

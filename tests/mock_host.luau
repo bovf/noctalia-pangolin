@@ -20,7 +20,13 @@ local _env = {
   HOME = "/home/dev",
   PATH = "/home/dev/.nix-profile/bin:/run/current-system/sw/bin",
 }
-local _files = {}
+local _files = {
+  ["/usr/bin/pangolin"] = true,
+  ["/usr/bin/pkexec"] = true,
+  ["/usr/bin/sudo"] = true,
+  ["/usr/bin/env"] = true,
+  ["/usr/bin/stat"] = true,
+}
 local _nowMs = 1700000000000
 local _updateInterval = 0
 local _vertical = false

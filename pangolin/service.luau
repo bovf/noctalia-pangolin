@@ -12,6 +12,39 @@ local STUCK_SEC = 25
 local PROBE_TIMEOUT_MS = 15000
 local ACTION_TIMEOUT_MS = 60000
 
+local PRIVILEGED_SYSTEM_PATH =
+  "/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+local TRUSTED_PRIVILEGED_PANGOLIN_PATHS = {
+  "/run/current-system/sw/bin/pangolin",
+  "/usr/bin/pangolin",
+  "/usr/sbin/pangolin",
+  "/usr/local/bin/pangolin",
+  "/usr/local/sbin/pangolin",
+}
+
+local TRUSTED_PKEXEC_PATHS = {
+  "/run/wrappers/bin/pkexec",
+  "/usr/bin/pkexec",
+}
+
+local TRUSTED_SUDO_PATHS = {
+  "/run/wrappers/bin/sudo",
+  "/usr/bin/sudo",
+}
+
+local TRUSTED_ENV_PATHS = {
+  "/usr/bin/env",
+  "/run/current-system/sw/bin/env",
+  "/bin/env",
+}
+
+local TRUSTED_STAT_PATHS = {
+  "/run/current-system/sw/bin/stat",
+  "/usr/bin/stat",
+  "/bin/stat",
+}
+
 local BOOL_CONFIG_KEYS = {
   ["up.override_dns"] = true,
   ["up.tunnel_dns"] = true,
@@ -1022,46 +1055,220 @@ local function finishAction(command, ok, message)
   refreshAll()
 end
 
-local function buildElevatedArgv(bin, subArgs)
-  local mode = trim(noctalia.getConfig("elevation"))
-  if mode == "" then
-    mode = "pkexec"
+local function findFirstExistingPath(candidates)
+  if type(noctalia.fileExists) ~= "function" then
+    return nil
+  end
+  for _, path in ipairs(candidates) do
+    if noctalia.fileExists(path) == true then
+      return path
+    end
+  end
+  return nil
+end
+
+local function collectExistingPaths(candidates)
+  local found = {}
+  if type(noctalia.fileExists) ~= "function" then
+    return found
+  end
+  for _, path in ipairs(candidates) do
+    if noctalia.fileExists(path) == true then
+      table.insert(found, path)
+    end
+  end
+  return found
+end
+
+local function parentDir(absPath)
+  if type(absPath) ~= "string" then
+    return nil
+  end
+  local dir = absPath:match("^(.*)/[^/]+$")
+  if dir == "" then
+    return "/"
+  end
+  return dir
+end
+
+local function parseStatLine(line)
+  local uidStr, modeStr, fileType = trim(line):match("^(%d+):([0-7]+):(.+)$")
+  if not uidStr or not modeStr or not fileType then
+    return nil
+  end
+  local uid = tonumber(uidStr)
+  local mode = tonumber(modeStr, 8)
+  if uid == nil or mode == nil then
+    return nil
+  end
+  return {
+    uid = uid,
+    mode = mode,
+    fileType = trim(fileType),
+  }
+end
+
+local function isNonWritableByGroupOrOther(mode)
+  -- Reject group-write (0020 = 16) or world-write (0002 = 2); 16 + 2 = 18.
+  return bit32.band(mode, 18) == 0
+end
+
+local function isOwnerExecutable(mode)
+  -- Require owner-execute bit (0100 = 64).
+  return bit32.band(mode, 64) ~= 0
+end
+
+local function splitNonEmptyLines(text)
+  local lines = {}
+  for line in tostring(text or ""):gmatch("[^\r\n]+") do
+    local t = trim(line)
+    if t ~= "" then
+      table.insert(lines, t)
+    end
+  end
+  return lines
+end
+
+-- Verify that absPath, its parent directory, and its resolved target are all
+-- root-owned and not group/world-writable, and that the resolved target is an
+-- executable regular file. Fails closed if stat is unavailable or errors.
+local function verifyRootOwnedExecutable(absPath, callback)
+  local statBin = findFirstExistingPath(TRUSTED_STAT_PATHS)
+  if not statBin then
+    callback(false)
+    return
+  end
+  local parent = parentDir(absPath)
+  if not parent then
+    callback(false)
+    return
   end
 
+  local lstatLaunched = noctalia.runAsync({ statBin, "-c", "%u:%a:%F", parent, absPath }, function(lRes)
+    if not lRes or lRes.exitCode ~= 0 then
+      callback(false)
+      return
+    end
+    local lLines = splitNonEmptyLines(lRes.stdout)
+    if #lLines < 2 then
+      callback(false)
+      return
+    end
+    local parentInfo = parseStatLine(lLines[1])
+    local entryInfo = parseStatLine(lLines[2])
+    if not parentInfo or not entryInfo then
+      callback(false)
+      return
+    end
+    if parentInfo.uid ~= 0 or entryInfo.uid ~= 0 then
+      callback(false)
+      return
+    end
+    if parentInfo.fileType == "directory" and not isNonWritableByGroupOrOther(parentInfo.mode) then
+      callback(false)
+      return
+    end
+    if entryInfo.fileType ~= "symbolic link" and not isNonWritableByGroupOrOther(entryInfo.mode) then
+      callback(false)
+      return
+    end
+
+    local targetLaunched = noctalia.runAsync({ statBin, "-L", "-c", "%u:%a:%F", parent, absPath }, function(tRes)
+      if not tRes or tRes.exitCode ~= 0 then
+        callback(false)
+        return
+      end
+      local tLines = splitNonEmptyLines(tRes.stdout)
+      if #tLines < 2 then
+        callback(false)
+        return
+      end
+      local resolvedParent = parseStatLine(tLines[1])
+      local resolvedTarget = parseStatLine(tLines[2])
+      if not resolvedParent or not resolvedTarget then
+        callback(false)
+        return
+      end
+      local parentOk = resolvedParent.uid == 0
+        and resolvedParent.fileType == "directory"
+        and isNonWritableByGroupOrOther(resolvedParent.mode)
+      local targetOk = resolvedTarget.uid == 0
+        and resolvedTarget.fileType == "regular file"
+        and isNonWritableByGroupOrOther(resolvedTarget.mode)
+        and isOwnerExecutable(resolvedTarget.mode)
+      callback(parentOk and targetOk)
+    end, PROBE_TIMEOUT_MS)
+
+    if not targetLaunched then
+      callback(false)
+    end
+  end, PROBE_TIMEOUT_MS)
+
+  if not lstatLaunched then
+    callback(false)
+  end
+end
+
+local function resolveVerifiedPrivilegedBin(callback)
+  local candidates = collectExistingPaths(TRUSTED_PRIVILEGED_PANGOLIN_PATHS)
+  if #candidates == 0 then
+    callback(nil, "missing", nil)
+    return
+  end
+
+  local function tryIndex(idx)
+    local candidate = candidates[idx]
+    if not candidate then
+      callback(nil, "untrusted", candidates[1])
+      return
+    end
+    verifyRootOwnedExecutable(candidate, function(ok)
+      if ok then
+        callback(candidate, nil, nil)
+      else
+        tryIndex(idx + 1)
+      end
+    end)
+  end
+
+  tryIndex(1)
+end
+
+local function buildElevatedArgv(mode, bin, subArgs)
   local argv = {}
   if mode == "pkexec" then
-    if not noctalia.commandExists("pkexec") then
+    local pkexecBin = findFirstExistingPath(TRUSTED_PKEXEC_PATHS)
+    if not pkexecBin then
       return nil, tr("result.elevation_missing", { helper = "pkexec" })
     end
-    table.insert(argv, "pkexec")
-    -- pangolin-cli reads user config via SUDO_USER/HOME and expects PATH to
-    -- expose pangolin + resolvconf; pkexec strips those unless preserved via env.
+    table.insert(argv, pkexecBin)
+    -- pangolin-cli reads user config via SUDO_USER/HOME and expects resolver
+    -- helpers on a fixed, root-owned system PATH (never the desktop PATH).
     local envVars = {}
     if type(noctalia.getenv) == "function" then
       local user = trim(noctalia.getenv("USER"))
       local home = trim(noctalia.getenv("HOME"))
-      local path = trim(noctalia.getenv("PATH"))
       if isValidUser(user) then
         table.insert(envVars, "SUDO_USER=" .. user)
       end
       if isSafeEnvValue(home) and home:sub(1, 1) == "/" then
         table.insert(envVars, "HOME=" .. home)
       end
-      if isSafeEnvValue(path) then
-        table.insert(envVars, "PATH=" .. path)
-      end
     end
-    if #envVars > 0 and isBinAvailable("env") then
-      table.insert(argv, "env")
+    table.insert(envVars, "PATH=" .. PRIVILEGED_SYSTEM_PATH)
+    local envBin = findFirstExistingPath(TRUSTED_ENV_PATHS)
+    if envBin then
+      table.insert(argv, envBin)
       for _, kv in ipairs(envVars) do
         table.insert(argv, kv)
       end
     end
   elseif mode == "sudo" then
-    if not noctalia.commandExists("sudo") then
+    local sudoBin = findFirstExistingPath(TRUSTED_SUDO_PATHS)
+    if not sudoBin then
       return nil, tr("result.elevation_missing", { helper = "sudo" })
     end
-    table.insert(argv, "sudo")
+    table.insert(argv, sudoBin)
     table.insert(argv, "-n")
   elseif mode ~= "none" then
     return nil, tr("result.elevation_missing", { helper = mode })
@@ -1079,71 +1286,122 @@ local function runPrivilegedAction(command, subArgs, okMsg, failPrefix, verifyDo
     publishResult(command, false, tr("result.busy"))
     return
   end
-  local bin = pangolinBin()
-  if not isBinAvailable(bin) then
-    publishResult(command, false, tr("result.missing"))
-    notifyErr(tr("result.missing"))
+
+  local mode = trim(noctalia.getConfig("elevation"))
+  if mode == "" then
+    mode = "pkexec"
+  end
+
+  local function executeWithBin(execBin, statusBin)
+    local argv, elevErr = buildElevatedArgv(mode, execBin, subArgs)
+    if not argv then
+      actionBusy = false
+      publishSnapshot()
+      publishResult(command, false, elevErr)
+      notifyErr(elevErr)
+      return
+    end
+
+    local launched = noctalia.runAsync(argv, function(result)
+      local ok = result ~= nil and result.exitCode == 0
+      if ok then
+        finishAction(command, true, okMsg)
+        return
+      end
+      local detail = trim(result and (result.stderr ~= "" and result.stderr or result.stdout) or failPrefix)
+      if detail == "" then
+        detail = failPrefix
+      end
+      -- pangolin down sends Exit() to /var/run/olm.sock and then starts a Bubble Tea
+      -- spinner that can error on /dev/tty when run headlessly. Verify whether the
+      -- tunnel actually stopped before reporting a failure.
+      if verifyDownOnTtyErr and isTtyOutputError(detail) then
+        local verified = noctalia.runAsync({ statusBin, "status", "--json" }, function(stRes)
+          local disconnected = false
+          if not stRes or stRes.exitCode ~= 0 then
+            local stMsg = trim(stRes and (stRes.stderr ~= "" and stRes.stderr or stRes.stdout) or "")
+            disconnected = isExpectedDisconnectedOutput(stMsg)
+          else
+            local rawOut = trim(stRes.stdout)
+            if rawOut == "" or isExpectedDisconnectedOutput(rawOut) then
+              disconnected = true
+            else
+              local decoded = noctalia.json.decode(rawOut)
+              disconnected = type(decoded) == "table" and decoded.connected ~= true
+            end
+          end
+          if disconnected then
+            finishAction(command, true, okMsg)
+          else
+            finishAction(command, false, tr("result.failed", { error = detail }))
+          end
+        end, PROBE_TIMEOUT_MS)
+        if verified then
+          return
+        end
+      end
+      finishAction(command, false, tr("result.failed", { error = detail }))
+    end, ACTION_TIMEOUT_MS)
+
+    if not launched then
+      actionBusy = false
+      publishSnapshot()
+      local msg = tr("result.failed", { error = failPrefix })
+      publishResult(command, false, msg)
+      notifyErr(msg)
+    end
+  end
+
+  if mode == "none" then
+    local bin = pangolinBin()
+    if not isBinAvailable(bin) then
+      publishResult(command, false, tr("result.missing"))
+      notifyErr(tr("result.missing"))
+      return
+    end
+    actionBusy = true
+    publishSnapshot()
+    executeWithBin(bin, bin)
     return
   end
 
-  local argv, elevErr = buildElevatedArgv(bin, subArgs)
-  if not argv then
-    publishResult(command, false, elevErr)
-    notifyErr(elevErr)
+  if mode == "pkexec" then
+    if not findFirstExistingPath(TRUSTED_PKEXEC_PATHS) then
+      local msg = tr("result.elevation_missing", { helper = "pkexec" })
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
+  elseif mode == "sudo" then
+    if not findFirstExistingPath(TRUSTED_SUDO_PATHS) then
+      local msg = tr("result.elevation_missing", { helper = "sudo" })
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
+  else
+    local msg = tr("result.elevation_missing", { helper = mode })
+    publishResult(command, false, msg)
+    notifyErr(msg)
     return
   end
 
   actionBusy = true
   publishSnapshot()
 
-  local launched = noctalia.runAsync(argv, function(result)
-    local ok = result ~= nil and result.exitCode == 0
-    if ok then
-      finishAction(command, true, okMsg)
+  resolveVerifiedPrivilegedBin(function(trustedBin, reason, rejectedPath)
+    if not trustedBin then
+      actionBusy = false
+      publishSnapshot()
+      local msg = reason == "untrusted"
+        and tr("result.privileged_bin_untrusted", { path = rejectedPath or "pangolin" })
+        or tr("result.privileged_bin_missing")
+      publishResult(command, false, msg)
+      notifyErr(msg)
       return
     end
-    local detail = trim(result and (result.stderr ~= "" and result.stderr or result.stdout) or failPrefix)
-    if detail == "" then
-      detail = failPrefix
-    end
-    -- pangolin down sends Exit() to /var/run/olm.sock and then starts a Bubble Tea
-    -- spinner that can error on /dev/tty when run headlessly. Verify whether the
-    -- tunnel actually stopped before reporting a failure.
-    if verifyDownOnTtyErr and isTtyOutputError(detail) then
-      local verified = noctalia.runAsync({ bin, "status", "--json" }, function(stRes)
-        local disconnected = false
-        if not stRes or stRes.exitCode ~= 0 then
-          local stMsg = trim(stRes and (stRes.stderr ~= "" and stRes.stderr or stRes.stdout) or "")
-          disconnected = isExpectedDisconnectedOutput(stMsg)
-        else
-          local rawOut = trim(stRes.stdout)
-          if rawOut == "" or isExpectedDisconnectedOutput(rawOut) then
-            disconnected = true
-          else
-            local decoded = noctalia.json.decode(rawOut)
-            disconnected = type(decoded) == "table" and decoded.connected ~= true
-          end
-        end
-        if disconnected then
-          finishAction(command, true, okMsg)
-        else
-          finishAction(command, false, tr("result.failed", { error = detail }))
-        end
-      end, PROBE_TIMEOUT_MS)
-      if verified then
-        return
-      end
-    end
-    finishAction(command, false, tr("result.failed", { error = detail }))
-  end, ACTION_TIMEOUT_MS)
-
-  if not launched then
-    actionBusy = false
-    publishSnapshot()
-    local msg = tr("result.failed", { error = failPrefix })
-    publishResult(command, false, msg)
-    notifyErr(msg)
-  end
+    executeWithBin(trustedBin, trustedBin)
+  end)
 end
 
 local function runUnprivilegedAction(command, subArgs, okMsg, failPrefix)
@@ -1304,11 +1562,29 @@ local function executeAction(command)
 
     local scope = trim(command.scope)
     local args = { "config", "set", key, validatedValue }
-    if scope == "org" and isValidOrgId(snapshot.orgId) then
-      table.insert(args, "--org")
-      table.insert(args, snapshot.orgId)
-    else
+    if scope == "global" then
       table.insert(args, "--global")
+    elseif scope == "org" then
+      local requestedOrgId = trim(command.orgId)
+      if not isValidOrgId(requestedOrgId) then
+        local msg = tr("result.invalid_config_org")
+        publishResult(command, false, msg)
+        notifyErr(msg)
+        return
+      end
+      if not isValidOrgId(snapshot.orgId) or requestedOrgId ~= snapshot.orgId then
+        local msg = tr("result.stale_config_org", { org = requestedOrgId })
+        publishResult(command, false, msg)
+        notifyErr(msg)
+        return
+      end
+      table.insert(args, "--org")
+      table.insert(args, requestedOrgId)
+    else
+      local msg = tr("result.invalid_config_scope")
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
     end
 
     local okMsg = snapshot.connected and not snapshot.isDesktopAgent
@@ -1319,16 +1595,23 @@ local function executeAction(command)
   end
 
   if action == "config_reset" then
-    if not isValidOrgId(snapshot.orgId) then
-      local msg = tr("result.failed", { error = "no organization selected" })
+    local requestedOrgId = trim(command.orgId)
+    if not isValidOrgId(requestedOrgId) then
+      local msg = tr("result.invalid_config_org")
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
+    if not isValidOrgId(snapshot.orgId) or requestedOrgId ~= snapshot.orgId then
+      local msg = tr("result.stale_config_org", { org = requestedOrgId })
       publishResult(command, false, msg)
       notifyErr(msg)
       return
     end
     runUnprivilegedAction(
       command,
-      { "config", "reset", "--org", snapshot.orgId },
-      tr("result.config_reset", { org = snapshot.orgId }),
+      { "config", "reset", "--org", requestedOrgId },
+      tr("result.config_reset", { org = requestedOrgId }),
       "config reset failed"
     )
     return
