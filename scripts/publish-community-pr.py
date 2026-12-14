@@ -459,10 +459,10 @@ def render_pr_body(
         )
 
     dep_lines = [
-        "- `pangolin`: invoked via `noctalia.runAsync` with argv arrays (no shell interpolation) to read status (`pangolin status --json`, `pangolin auth status`, `pangolin list aliases -L`) and run tunnel actions (`up`, `down`, `reset-dns`, `config set`).",
+        "- `pangolin`: invoked via `noctalia.runAsync` with argv arrays (no shell interpolation) to read status and config (`status --json`, `auth status`, `list aliases -L`, `config effective --json`) and run tunnel/config actions (`up --silent`, `down`, `reset-dns`, `config set`, `config reset`), plus interactive terminal helpers (`login`, `ssh`, `select org`, `select exit-node`).",
         "- `xdg-open`: opens HTTPS alias URLs and the configured Pangolin dashboard URL.",
-        "- Optional privilege helper (`pkexec` default or `sudo`, configurable via `elevation` setting): used only when invoking privileged tunnel control actions (`up`, `down`, `reset-dns`).",
-        "- Optional desktop client (`pangolin-client`): launched only when the user explicitly clicks the client action in the Config tab.",
+        "- Optional privilege helper (`pkexec` default or `sudo`, configurable via `elevation` setting) plus system `stat`, `readlink`, and `env`: used only for privileged tunnel control actions (`up`, `down`, `reset-dns`) to verify the full root-owned directory/symlink chain of the system `pangolin` binary and run `pkexec` with a fixed system `PATH`.",
+        "- Optional desktop client (`pangolin-client`): launched only when the user explicitly clicks **Open Client** in the panel connection card or launcher.",
     ]
     declared_str = ", ".join(f"`{d}`" for d in meta.dependencies) or "None"
 
@@ -830,15 +830,20 @@ def run_publish(
         if f"{fork_owner.lower()}/{fork_name.lower()}" == f"{upstream_owner.lower()}/{upstream_name.lower()}":
             raise PublishError("fork repository must differ from upstream repository")
 
-        # Check open PRs BEFORE pushing so we fail early on conflicting manual PRs.
-        open_prs = api_request_fn(
-            api_base,
-            f"/repos/{upstream_owner}/{upstream_name}/pulls?state=open&per_page=100",
-            token,
-            method="GET",
-        )
-        if not isinstance(open_prs, list):
-            raise PublishError("GitHub API returned unexpected payload when listing open pull requests")
+        # Check all open PR pages BEFORE pushing so we fail early on conflicting manual PRs.
+        open_prs: list[dict[str, Any]] = []
+        for page in range(1, 21):
+            batch = api_request_fn(
+                api_base,
+                f"/repos/{upstream_owner}/{upstream_name}/pulls?state=open&per_page=100&page={page}",
+                token,
+                method="GET",
+            )
+            if not isinstance(batch, list):
+                raise PublishError("GitHub API returned unexpected payload when listing open pull requests")
+            open_prs.extend(batch)
+            if len(batch) < 100:
+                break
 
         existing_pr, conflicting_pr = find_existing_open_pr(
             open_prs,

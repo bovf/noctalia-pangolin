@@ -1,10 +1,8 @@
 {
   "actions": {
-    "connect": "Connect",
     "copy_host": "Copy hostname",
     "copy_ip": "Copy tunnel IP",
     "dashboard": "Dashboard",
-    "disconnect": "Disconnect",
     "exit_node": "Exit Node",
     "login": "Log In",
     "open_client": "Open Client",
@@ -22,7 +20,6 @@
       "connect": "Connect tunnel",
       "connect_sub": "Start Pangolin client tunnel",
       "dashboard": "Open dashboard",
-      "dashboard_sub": "Open Pangolin web console in browser",
       "desktop_client": "Open Pangolin Desktop Client",
       "desktop_client_sub": "Launch pangolin-client UI for desktop-managed tunnel",
       "disconnect": "Disconnect tunnel",
@@ -51,8 +48,6 @@
     "missing": "pangolin CLI not found on PATH",
     "no_matches": "No matching Pangolin resources",
     "no_matches_sub": "Try another search term or refresh",
-    "not_logged_in": "Not signed in to Pangolin",
-    "not_logged_in_sub": "Activate to run pangolin login in a terminal",
     "status_connected": "Pangolin · Connected",
     "status_disconnected": "Pangolin · Disconnected"
   },
@@ -83,6 +78,7 @@
       "scope_global": "Global",
       "scope_label": "Write scope",
       "scope_org": "This org",
+      "scope_reselect": "Organization changed. Select a write scope before saving.",
       "source_global": "Global",
       "source_org": "Org",
       "source_server": "Server",
@@ -115,7 +111,6 @@
     "tab_config": "Config",
     "tab_resources": "Resources ({count})",
     "tab_sites": "Sites ({online}/{total})",
-    "updated": "Updated {time}",
     "version_label": "Client"
   },
   "result": {

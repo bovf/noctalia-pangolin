@@ -148,6 +148,10 @@ function update()
   render()
 end
 
+function onConfigChanged()
+  render()
+end
+
 function onClick()
   noctalia.togglePanel(PANEL_ID)
 end

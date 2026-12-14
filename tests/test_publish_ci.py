@@ -211,6 +211,8 @@ class PublishCommunityTests(unittest.TestCase):
             for item in UPSTREAM_COMPOSITOR_ITEMS + UPSTREAM_MANDATORY_ITEMS:
                 # Must stay unchecked in automated Draft PR until human verifies!
                 self.assertIn(f"- [ ] {item}", norm)
+            for helper in ("`stat`", "`readlink`", "`env`"):
+                self.assertIn(helper, body)
 
     def test_new_plugin_live_pushes_to_fork_only_and_creates_draft_pr(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -415,6 +417,56 @@ class PublishCommunityTests(unittest.TestCase):
             # Fork must not have received a push when aborted early.
             fork_refs = _git(["for-each-ref", "--format=%(refname)"], cwd=fork_bare).splitlines()
             self.assertEqual(fork_refs, ["refs/heads/main"])
+
+    def test_paginates_open_prs_past_page_one(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            upstream_bare, fork_bare = _init_upstream_and_fork(tmp, include_pangolin=False)
+            seen_pages: list[str] = []
+
+            def fake_api_paged(api_base: str, path: str, token: str, *, method: str = "GET", payload=None):
+                if method == "GET":
+                    seen_pages.append(path)
+                    if "&page=1" in path:
+                        return [
+                            {"number": i, "title": f"other {i}", "body": "", "head": {"label": f"u{i}:b", "user": {"login": f"u{i}"}}}
+                            for i in range(1, 101)
+                        ]
+                    if "&page=2" in path:
+                        return [
+                            {
+                                "number": 1835,
+                                "title": "feat(pangolin): add bovf/pangolin v1.0.0",
+                                "body": "existing",
+                                "html_url": "https://github.com/noctalia-dev/community-plugins/pull/1835",
+                                "draft": True,
+                                "head": {"label": "bovf:sync/pangolin", "user": {"login": "bovf"}},
+                            }
+                        ]
+                    return []
+                if method == "PATCH":
+                    return {"number": 1835, "html_url": "https://github.com/noctalia-dev/community-plugins/pull/1835", "draft": True}
+                raise AssertionError(f"unexpected API call: {method} {path}")
+
+            res = pub.run_publish(
+                repo_root=REPO_ROOT,
+                plugin_subdir="pangolin",
+                upstream_repo="noctalia-dev/community-plugins",
+                upstream_branch="main",
+                fork_repo="bovf/community-plugins",
+                sync_branch="sync/pangolin",
+                dry_run=False,
+                token="fake-token",
+                source_repo_url="https://github.com/bovf/noctalia-pangolin",
+                git_author_name="bovf",
+                git_author_email="bovf@users.noreply.github.com",
+                upstream_git_url=str(upstream_bare),
+                fork_git_url=str(fork_bare),
+                api_request_fn=fake_api_paged,
+            )
+            self.assertEqual(res["status"], "updated_pr")
+            self.assertEqual(res["pr_number"], 1835)
+            self.assertEqual(len(seen_pages), 2)
 
 
 if __name__ == "__main__":

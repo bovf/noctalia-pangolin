@@ -242,26 +242,85 @@ Mock.assertEq(snap.loggedIn, true, "logged back in")
 Mock.assertEq(snap.aliasCount, 3, "aliases fetched immediately on login")
 Mock.assertEq(snap.clientConfig.loaded, true, "effective config fetched immediately on login")
 
--- 5. Standalone CLI elevation: pkexec uses fixed system PATH + trusted root-owned binary;
+-- 5. Standalone CLI elevation: pkexec uses fixed system PATH + full-chain canonical root-owned binary;
 --    custom pangolin_bin is restricted to unprivileged actions and elevation = none.
 local lastActionArgv = nil
 local cliRunning = true
-local statBehavior = "root_ok" -- "root_ok" | "nix_symlink" | "user_owned" | "group_writable"
+local fsModes = {
+  ["/"] = "0:41ed",
+  ["/usr"] = "0:41ed",
+  ["/usr/bin"] = "0:41ed",
+  ["/usr/bin/pangolin"] = "0:81ed",
+  ["/usr/local"] = "0:41ed",
+  ["/usr/local/bin"] = "0:41ed",
+  ["/run"] = "0:41ed",
+  ["/run/current-system"] = "0:a1ff",
+  ["/nix"] = "0:41ed",
+  ["/nix/store"] = "0:43fd",
+  ["/nix/store/sys-1"] = "0:416d",
+  ["/nix/store/sys-1/sw"] = "0:a1ff",
+  ["/nix/store/sw-1"] = "0:416d",
+  ["/nix/store/sw-1/bin"] = "0:416d",
+  ["/nix/store/sw-1/bin/pangolin"] = "0:a1ff",
+  ["/nix/store/pkg-pangolin"] = "0:416d",
+  ["/nix/store/pkg-pangolin/bin"] = "0:416d",
+  ["/nix/store/pkg-pangolin/bin/pangolin"] = "0:816d",
+}
+local fsSymlinks = {
+  ["/run/current-system"] = "/nix/store/sys-1",
+  ["/nix/store/sys-1/sw"] = "/nix/store/sw-1",
+  ["/nix/store/sw-1/bin/pangolin"] = "/nix/store/pkg-pangolin/bin/pangolin",
+}
+
+local function mockLstatLookup(path)
+  if path == "/" then
+    return fsModes["/"]
+  end
+  -- Emulate POSIX lstat(2): follow symlinks in parent components, not the final component.
+  local parts = {}
+  for seg in path:gmatch("[^/]+") do
+    table.insert(parts, seg)
+  end
+  local cur = ""
+  for idx, seg in ipairs(parts) do
+    cur = cur .. "/" .. seg
+    if idx < #parts then
+      local hops = 0
+      while fsSymlinks[cur] and hops < 16 do
+        cur = fsSymlinks[cur]
+        hops += 1
+      end
+    end
+  end
+  return fsModes[cur]
+end
 
 local function handleStat(argv, cb)
-  if statBehavior == "nix_symlink" then
-    if argv[2] == "-L" then
-      cb({ exitCode = 0, stdout = "0:555:directory\n0:555:regular file\n", stderr = "" })
-    else
-      cb({ exitCode = 0, stdout = "0:555:directory\n0:777:symbolic link\n", stderr = "" })
+  -- Verify stat always uses numeric %u:%f (never localized %F).
+  Mock.assertEq(argv[2], "-c", "stat uses -c")
+  Mock.assertEq(argv[3], "%u:%f", "stat uses locale-independent numeric %u:%f")
+  Mock.assertEq(argv[4], "--", "stat passes -- before paths")
+  local out = {}
+  for i = 5, #argv do
+    local entry = mockLstatLookup(argv[i])
+    if not entry then
+      cb({ exitCode = 1, stdout = "", stderr = "stat: cannot statx '" .. argv[i] .. "'" })
+      return true
     end
-  elseif statBehavior == "user_owned" then
-    cb({ exitCode = 0, stdout = "0:755:directory\n1000:755:regular file\n", stderr = "" })
-  elseif statBehavior == "group_writable" then
-    cb({ exitCode = 0, stdout = "0:775:directory\n0:755:regular file\n", stderr = "" })
-  else
-    cb({ exitCode = 0, stdout = "0:755:directory\n0:755:regular file\n", stderr = "" })
+    table.insert(out, entry)
   end
+  cb({ exitCode = 0, stdout = table.concat(out, "\n") .. "\n", stderr = "" })
+  return true
+end
+
+local function handleReadlink(argv, cb)
+  Mock.assertEq(argv[2], "--", "readlink passes -- before path")
+  local target = fsSymlinks[argv[3]]
+  if not target then
+    cb({ exitCode = 1, stdout = "", stderr = "not a symlink" })
+    return true
+  end
+  cb({ exitCode = 0, stdout = target .. "\n", stderr = "" })
   return true
 end
 
@@ -269,6 +328,9 @@ Mock.setRunAsyncHandler(function(argv, cb)
   local key = argvKey(argv)
   if argv[1] == "/usr/bin/stat" or argv[1] == "/run/current-system/sw/bin/stat" then
     return handleStat(argv, cb)
+  end
+  if argv[1] == "/usr/bin/readlink" or argv[1] == "/run/current-system/sw/bin/readlink" then
+    return handleReadlink(argv, cb)
   end
   if argv[1] == "/usr/bin/pkexec" or argv[1] == "/usr/bin/sudo" or argv[2] == "down" or argv[2] == "up" or argv[2] == "reset-dns" then
     lastActionArgv = argv
@@ -307,45 +369,82 @@ Mock.setConfig("elevation", "pkexec")
 noctalia.state.set("pangolin.cmd", { action = "down", requestId = "panel-down-tty" })
 Mock.assertEq(
   table.concat(lastActionArgv, " "),
-  "/usr/bin/pkexec /usr/bin/env SUDO_USER=dev HOME=/home/dev PATH=/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/pangolin down",
-  "pkexec uses fixed system PATH and trusted root-owned pangolin binary"
+  "/usr/bin/pkexec /usr/bin/env SUDO_USER=dev HOME=/home/dev PATH=/run/current-system/sw/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/pangolin down",
+  "pkexec uses fixed system PATH and trusted root-owned canonical pangolin binary"
 )
 Mock.assertEq(noctalia.state.get("pangolin.result").ok, true, "down succeeds despite Bubble Tea /dev/tty error when tunnel stopped")
 Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.down", "down ok message")
 
 Mock.setConfig("elevation", "sudo")
 onIpc("up")
-Mock.assertEq(table.concat(lastActionArgv, " "), "/usr/bin/sudo -n /usr/bin/pangolin up --silent", "sudo uses trusted absolute pangolin binary")
+Mock.assertEq(table.concat(lastActionArgv, " "), "/usr/bin/sudo -n /usr/bin/pangolin up --silent", "sudo uses trusted canonical pangolin binary")
 
--- NixOS /run/current-system/sw/bin/pangolin root-owned symlink to root-owned store target is accepted.
+-- NixOS multi-hop /run/current-system/sw/bin/pangolin symlink chain (including sticky 1775 /nix/store)
+-- resolves to and executes the canonical /nix/store/.../bin/pangolin path.
 Mock.setFileExists("/run/current-system/sw/bin/pangolin", true)
-statBehavior = "nix_symlink"
 Mock.setConfig("elevation", "pkexec")
 onIpc("up")
 Mock.assertEq(
   table.concat(lastActionArgv, " "),
-  "/usr/bin/pkexec /usr/bin/env SUDO_USER=dev HOME=/home/dev PATH=/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /run/current-system/sw/bin/pangolin up --silent",
-  "NixOS system profile symlink accepted when root-owned"
+  "/usr/bin/pkexec /usr/bin/env SUDO_USER=dev HOME=/home/dev PATH=/run/current-system/sw/bin:/usr/sbin:/usr/bin:/sbin:/bin /nix/store/pkg-pangolin/bin/pangolin up --silent",
+  "NixOS multi-hop symlink chain resolves to canonical immutable store binary"
 )
 Mock.setFileExists("/run/current-system/sw/bin/pangolin", false)
 
--- Non-root or group/world-writable candidate is rejected without invoking pkexec.
+-- Root-owned symlink pointing through a user-owned or world/group-writable directory to a root-owned
+-- executable MUST be rejected (even though both the symlink and final file are root-owned).
+Mock.setFileExists("/usr/bin/pangolin", false)
+Mock.setFileExists("/usr/local/bin/pangolin", true)
+fsModes["/usr/local/bin/pangolin"] = "0:a1ff"
+fsModes["/opt"] = "0:41ed"
+fsModes["/opt/userdir"] = "1000:41ed"
+fsModes["/opt/userdir/pangolin"] = "0:81ed"
+fsSymlinks["/usr/local/bin/pangolin"] = "/opt/userdir/pangolin"
 lastActionArgv = nil
-statBehavior = "user_owned"
 onIpc("up")
-Mock.assertEq(lastActionArgv, nil, "non-root binary rejected before pkexec")
-Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "untrusted binary returns error")
+Mock.assertEq(lastActionArgv, nil, "root symlink through user-owned dir rejected before pkexec")
 Mock.assertTrue(
   noctalia.state.get("pangolin.result").message:find("result.privileged_bin_untrusted", 1, true) ~= nil,
-  "untrusted binary error message"
+  "untrusted symlink chain error message"
 )
 
-statBehavior = "group_writable"
+-- Root-owned symlink through a group-writable sticky dir outside /nix/store MUST also be rejected.
+fsModes["/opt/shared"] = "0:43fd"
+fsModes["/opt/shared/pangolin"] = "0:81ed"
+fsSymlinks["/usr/local/bin/pangolin"] = "/opt/shared/pangolin"
 onIpc("up")
-Mock.assertEq(lastActionArgv, nil, "group-writable parent rejected before pkexec")
+Mock.assertEq(lastActionArgv, nil, "group-writable non-/nix/store dir rejected before pkexec")
+
+-- Multi-hop symlink passing through a user-writable dir on its way to /usr/bin/pangolin MUST be rejected.
+fsModes["/opt/userdir/hop"] = "0:a1ff"
+fsSymlinks["/usr/local/bin/pangolin"] = "/opt/userdir/hop"
+fsSymlinks["/opt/userdir/hop"] = "/usr/bin/pangolin"
+onIpc("up")
+Mock.assertEq(lastActionArgv, nil, "multi-hop symlink via user-writable dir rejected before pkexec")
+
+-- Symlink loop MUST terminate cleanly and reject.
+fsSymlinks["/usr/local/bin/pangolin"] = "/usr/local/bin/pangolin"
+onIpc("up")
+Mock.assertEq(lastActionArgv, nil, "symlink loop rejected before pkexec")
+
+-- Non-root or non-executable binary MUST be rejected.
+Mock.setFileExists("/usr/local/bin/pangolin", false)
+Mock.setFileExists("/usr/bin/pangolin", true)
+fsModes["/usr/bin/pangolin"] = "1000:81ed"
+onIpc("up")
+Mock.assertEq(lastActionArgv, nil, "non-root binary rejected before pkexec")
+
+fsModes["/usr/bin/pangolin"] = "0:81a4" -- 0644 (not owner-executable)
+onIpc("up")
+Mock.assertEq(lastActionArgv, nil, "non-executable regular file rejected before pkexec")
+
+fsModes["/usr/bin/pangolin"] = "0:81ed"
+fsModes["/usr/bin"] = "0:41fd" -- 0775 group-writable parent dir
+onIpc("up")
+Mock.assertEq(lastActionArgv, nil, "group-writable parent dir rejected before pkexec")
+fsModes["/usr/bin"] = "0:41ed"
 
 -- Missing system binary is rejected even when custom user pangolin_bin exists.
-statBehavior = "root_ok"
 Mock.setFileExists("/usr/bin/pangolin", false)
 onIpc("up")
 Mock.assertEq(lastActionArgv, nil, "custom user pangolin_bin never elevated via pkexec")
@@ -469,12 +568,80 @@ noctalia.state.set("pangolin.cmd", { action = "open_dashboard", requestId = "pan
 Mock.assertEq(#Mock.runAsyncCalls, 0, "non-http dashboard URL blocked")
 Mock.setConfig("dashboard_url", "")
 
--- 8. Missing CLI path.
+-- 8. Org switch while connected keeps CLI auth orgId, clears stale aliases/config on failed probe,
+--    and malformed status JSON after TTY down error never wedges actionBusy.
+local secondAuth = "Status: logged in\n@ https://pangolin.example.com\n\nUser: user@example.com\nOrg ID: second-team\n"
+local secondConfig = LIVE_CONFIG_JSON:gsub("example%-team", "second-team")
+local failAuthedProbes = false
+authStdout = secondAuth
+Mock.setRunAsyncHandler(function(argv, cb)
+  local key = argvKey(argv)
+  if argv[1] == "/usr/bin/stat" or argv[1] == "/run/current-system/sw/bin/stat" then
+    return handleStat(argv, cb)
+  elseif argv[1] == "/usr/bin/readlink" or argv[1] == "/run/current-system/sw/bin/readlink" then
+    return handleReadlink(argv, cb)
+  elseif argv[1] == "/usr/bin/pkexec" then
+    cb({ exitCode = 1, stdout = "", stderr = "open /dev/tty: no such device or address" })
+    return true
+  elseif argv[2] == "config" and argv[3] == "set" then
+    lastConfigArgv = argv
+    cb({ exitCode = 0, stdout = "ok", stderr = "" })
+  elseif argv[2] == "status" and argv[3] == "--json" then
+    if failAuthedProbes then
+      cb({ exitCode = 0, stdout = "not-json", stderr = "" })
+    else
+      -- Running tunnel still reports old orgId ("example-team") while CLI auth switched to "second-team".
+      cb({ exitCode = 0, stdout = CLI_STATUS_JSON, stderr = "" })
+    end
+  elseif argv[2] == "auth" and argv[3] == "status" then
+    cb({ exitCode = 0, stdout = authStdout, stderr = "" })
+  elseif argv[2] == "list" and argv[3] == "aliases" then
+    if failAuthedProbes then
+      cb({ exitCode = 1, stdout = "", stderr = "timeout" })
+    else
+      cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
+    end
+  elseif argv[2] == "config" and argv[3] == "effective" then
+    if failAuthedProbes then
+      cb({ exitCode = 1, stdout = "", stderr = "timeout" })
+    else
+      cb({ exitCode = 0, stdout = secondConfig, stderr = "" })
+    end
+  end
+  return true
+end)
+update()
+snap = noctalia.state.get("pangolin.snapshot")
+Mock.assertEq(snap.orgId, "second-team", "CLI auth orgId wins over stale connected tunnel orgId")
+lastConfigArgv = nil
+noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.mtu", value = "1410", scope = "org", orgId = "second-team", requestId = "panel-org-switch-connected" })
+Mock.assertEq(table.concat(lastConfigArgv, " "), "pangolin config set up.mtu 1410 --org second-team", "org config_set works after switching org while connected")
+
+-- Switching to third-team with failing aliases/config probes clears old org data (no leak).
+authStdout = "Status: logged in\n@ https://pangolin.example.com\n\nUser: user@example.com\nOrg ID: third-team\n"
+failAuthedProbes = true
+update()
+snap = noctalia.state.get("pangolin.snapshot")
+Mock.assertEq(snap.orgId, "third-team", "switched to third-team")
+Mock.assertEq(snap.aliasCount, 0, "stale aliases cleared on org switch when probe fails")
+Mock.assertEq(snap.clientConfig.loaded, false, "stale clientConfig cleared on org switch when probe fails")
+
+-- Throwing json.decode inside verifyDownOnTtyErr does not wedge actionBusy.
+local realDecode = noctalia.json.decode
+noctalia.json.decode = function() error("boom") end
+noctalia.state.set("pangolin.cmd", { action = "down", requestId = "panel-tty-throw" })
+noctalia.json.decode = realDecode
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, false, "actionBusy cleared even if json.decode throws")
+Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "failed down reports error cleanly")
+
+-- 9. Missing CLI path clears stale orgId/userEmail/version too.
 Mock.setCommandExists("pangolin", false)
 Mock.resetCalls()
 onConfigChanged()
 snap = noctalia.state.get("pangolin.snapshot")
 Mock.assertEq(snap.installed, false, "missing CLI sets installed=false")
+Mock.assertEq(snap.orgId, "", "missing CLI clears stale orgId")
+Mock.assertEq(snap.userEmail, "", "missing CLI clears stale userEmail")
 Mock.assertEq(#Mock.runAsyncCalls, 0, "no subprocess spawned when CLI missing")
 
 print("PASS: test_service")

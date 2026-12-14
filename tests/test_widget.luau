@@ -53,11 +53,11 @@ Mock.assertEq(Mock.barTooltip[3].value, "100.90.128.4", "ip tooltip")
 Mock.assertEq(Mock.barTooltip[4].value, "1/2", "peers tooltip")
 Mock.assertEq(Mock.barTooltip[5].value, "4", "resources tooltip")
 
--- 2. Vertical bar + show_counts=false.
+-- 2. Vertical bar + show_counts=false (via onConfigChanged for instant update).
 Mock.setVertical(true)
 Mock.darkMode = false
 Mock.setConfig("show_counts", false)
-update()
+onConfigChanged()
 Mock.assertEq(Mock.barRenderTree.type, "column", "vertical uses ui.column")
 Mock.assertEq(Mock.barRenderTree.children[1].props.path, "icons/pangolin-light.svg", "light bar icon")
 labels = Mock.findNodes(Mock.barRenderTree, function(n) return n.type == "label" end)

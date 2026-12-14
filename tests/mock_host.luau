@@ -26,6 +26,7 @@ local _files = {
   ["/usr/bin/sudo"] = true,
   ["/usr/bin/env"] = true,
   ["/usr/bin/stat"] = true,
+  ["/usr/bin/readlink"] = true,
 }
 local _nowMs = 1700000000000
 local _updateInterval = 0

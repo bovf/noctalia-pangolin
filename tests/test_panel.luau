@@ -177,33 +177,101 @@ cmd = noctalia.state.get("pangolin.cmd")
 Mock.assertEq(cmd.action, "config_reset", "config_reset dispatched")
 Mock.assertEq(cmd.orgId, "example-team", "config_reset passes intended orgId")
 
--- Switching to a different org resets scope back to global until user explicitly selects the new org.
-publish({ orgId = "second-team" })
+-- Switching to a different org while clientConfig still carries the old orgId MUST hide the
+-- config form behind loading, invalidate drafts, and block saves (never render blank inputs).
+onMtuChange("1499")
+onUpstreamDnsChange("8.8.8.8")
+noctalia.state.set("pangolin.cmd", { action = "sentinel" })
+publish({ orgId = "second-team" }) -- clientConfig.orgId is still "example-team"
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.loading"), "mismatched clientConfig.orgId shows loading state")
+onSaveMtu("1499")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "sentinel", "stale org mismatch blocks save")
+
+-- Once second-team config arrives (even with identical effective values), write scope MUST stay
+-- cleared (neither Global nor This org selected), drafts wiped, and saves blocked until explicit selection.
+local secondCfg = {
+  loaded = true,
+  orgId = "second-team",
+  serverSettings = "fetched",
+  hasOrgOverrides = true,
+  items = {
+    ["up.override_dns"] = { key = "up.override_dns", effective = "true", source = "default", serverManaged = false },
+    ["up.tunnel_dns"] = { key = "up.tunnel_dns", effective = "false", source = "global", serverManaged = false },
+    ["up.prefer_local_routes"] = { key = "up.prefer_local_routes", effective = "true", source = "server", serverManaged = true },
+    ["up.exit_node_takes_precedence"] = { key = "up.exit_node_takes_precedence", effective = "false", source = "default", serverManaged = false },
+    ["up.mtu"] = { key = "up.mtu", effective = "1380", source = "org", serverManaged = false },
+    ["up.upstream_dns"] = { key = "up.upstream_dns", effective = "1.1.1.1", source = "org", serverManaged = false },
+    ["up.match_domains_dns"] = { key = "up.match_domains_dns", effective = "", source = "default", serverManaged = false },
+    ["up.exit_node_resource_id"] = { key = "up.exit_node_resource_id", effective = "42", source = "selected", serverManaged = false },
+  },
+}
+publish({ orgId = "second-team", clientConfig = secondCfg })
+
 local globalScopeBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
   return n.type == "button" and n.props.key == "scope-global"
 end)
-Mock.assertEq(globalScopeBtns[1].props.variant, "primary", "org switch resets write scope to global")
-onSaveMtu("1440")
+local orgScopeBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.key == "scope-org"
+end)
+Mock.assertEq(globalScopeBtns[1].props.variant, "ghost", "org switch does NOT auto-select global scope")
+Mock.assertEq(orgScopeBtns[1].props.variant, "ghost", "org switch clears org scope selection")
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.config.scope_reselect"), "reselect scope notice shown")
+
+local mtuSaveBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.key == "save-up.mtu"
+end)
+Mock.assertEq(mtuSaveBtns[1].props.enabled, false, "save button disabled until scope explicitly selected")
+local mtuInputs = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "input" and type(n.props.key) == "string" and n.props.key:find("cfg-up.mtu-", 1, true) == 1
+end)
+Mock.assertEq(mtuInputs[1].props.enabled, false, "input disabled until scope explicitly selected")
+Mock.assertTrue(mtuInputs[1].props.value ~= "1499", "stale org draft invalidated immediately")
+
+-- Even if a save or toggle callback fires before scope re-selection, NO config_set may be emitted.
+onSaveMtu("1499")
+onSaveUpstreamDns()
+overrideToggle[1].props.onChange("true")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "sentinel", "invalidated scope blocks all config_set writes")
+
+-- Explicitly choosing Global re-enables saving and does NOT retain the invalidated 1499 org draft.
+onScopeGlobal()
+globalScopeBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.key == "scope-global"
+end)
+Mock.assertEq(globalScopeBtns[1].props.variant, "primary", "explicit Global click activates global scope")
+onSaveMtu()
 cmd = noctalia.state.get("pangolin.cmd")
-Mock.assertEq(cmd.scope, "global", "post-switch save defaults to visible global scope")
+Mock.assertEq(cmd.action, "config_set", "explicit global save dispatches config_set")
+Mock.assertEq(cmd.scope, "global", "explicit global scope used")
+Mock.assertTrue(cmd.value ~= "1499", "invalidated org draft is never saved globally")
 Mock.assertEq(cmd.orgId, nil, "global save omits orgId")
 
+-- Explicitly choosing This org pins the new active orgId, and switching directly to another org
+-- with identical effective values ALSO clears scope and drafts.
 onScopeOrg()
 onSaveMtu("1440")
 cmd = noctalia.state.get("pangolin.cmd")
 Mock.assertEq(cmd.scope, "org", "explicit re-select enables org scope for new org")
 Mock.assertEq(cmd.orgId, "second-team", "new orgId attached")
+Mock.assertEq(cmd.value, "1440", "fresh draft saved")
 
--- Clearing orgId hides the org button AND resets scope back to global (onScopeOrg becomes a no-op).
-publish({ orgId = "" })
-local orgScopeBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
+-- Clearing orgId while in org scope hides the org button, invalidates drafts, and blocks saves until explicit Global selection.
+onMtuChange("1488")
+noctalia.state.set("pangolin.cmd", { action = "sentinel-cleared" })
+publish({ orgId = "", clientConfig = { loaded = true, orgId = "", serverSettings = "none", hasOrgOverrides = false, items = secondCfg.items } })
+orgScopeBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
   return n.type == "button" and n.props.key == "scope-org"
 end)
 Mock.assertEq(#orgScopeBtns, 0, "org scope button hidden when orgId is empty")
 onScopeOrg()
+onSaveMtu("1488")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "sentinel-cleared", "cleared org blocks save until Global explicitly selected")
+
+onScopeGlobal()
 onSaveMtu("1450")
 cmd = noctalia.state.get("pangolin.cmd")
-Mock.assertEq(cmd.scope, "global", "cannot select org scope without an active orgId")
+Mock.assertEq(cmd.action, "config_set", "explicit Global click after org clear re-enables save")
+Mock.assertEq(cmd.scope, "global", "explicit global save after org clear")
 Mock.assertEq(cmd.orgId, nil, "global save after org clear omits orgId")
 publish({ orgId = "example-team" })
 

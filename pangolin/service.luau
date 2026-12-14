@@ -13,7 +13,7 @@ local PROBE_TIMEOUT_MS = 15000
 local ACTION_TIMEOUT_MS = 60000
 
 local PRIVILEGED_SYSTEM_PATH =
-  "/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  "/run/current-system/sw/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 local TRUSTED_PRIVILEGED_PANGOLIN_PATHS = {
   "/run/current-system/sw/bin/pangolin",
@@ -44,6 +44,23 @@ local TRUSTED_STAT_PATHS = {
   "/usr/bin/stat",
   "/bin/stat",
 }
+
+local TRUSTED_READLINK_PATHS = {
+  "/run/current-system/sw/bin/readlink",
+  "/usr/bin/readlink",
+  "/bin/readlink",
+}
+
+-- POSIX numeric mode bits from `stat -c "%u:%f"` (locale-independent hex mode).
+local S_IFMT = 0xF000
+local S_IFDIR = 0x4000
+local S_IFREG = 0x8000
+local S_IFLNK = 0xA000
+local S_ISVTX = 0x0200
+local MODE_WRITE_GROUP_OTHER = 0x0012 -- 0022 octal (group/world write)
+local MODE_WRITE_OTHER = 0x0002 -- 0002 octal (world write)
+local MODE_EXEC_OWNER = 0x0040 -- 0100 octal (owner execute)
+local MAX_SYMLINK_HOPS = 16
 
 local BOOL_CONFIG_KEYS = {
   ["up.override_dns"] = true,
@@ -146,7 +163,7 @@ end
 
 local function pangolinBin()
   local bin = trim(noctalia.getConfig("pangolin_bin"))
-  if bin == "" then
+  if bin == "" or bin:find("[%c]") ~= nil then
     return "pangolin"
   end
   return bin
@@ -744,7 +761,7 @@ local function applyBag(bag, errors)
     nextVersion = st.version or ""
     nextAgent = st.agent or ""
     nextIsDesktop = st.isDesktopAgent == true
-    if st.orgId ~= nil and st.orgId ~= "" then
+    if nextOrg == "" and st.orgId ~= nil and st.orgId ~= "" then
       nextOrg = st.orgId
     end
     nextIpv4 = st.ipv4 or ""
@@ -757,17 +774,18 @@ local function applyBag(bag, errors)
     nextPeerCount = st.peerCount or 0
   end
 
-  local nextAliases = snapshot.aliases
-  local nextClientConfig = snapshot.clientConfig
-  if not auth.loggedIn then
-    nextAliases = {}
-    nextClientConfig = emptyClientConfig()
-  else
+  local orgChanged = nextOrg ~= snapshot.orgId
+  local nextAliases = (not auth.loggedIn or orgChanged) and {} or snapshot.aliases
+  local nextClientConfig = (not auth.loggedIn or orgChanged) and emptyClientConfig() or snapshot.clientConfig
+  if auth.loggedIn then
     if bag.aliasesLoaded then
       nextAliases = bag.aliases or {}
     end
     if bag.configLoaded and type(bag.clientConfig) == "table" then
-      nextClientConfig = bag.clientConfig
+      local cfgOrg = bag.clientConfig.orgId or ""
+      if cfgOrg == "" or nextOrg == "" or cfgOrg == nextOrg then
+        nextClientConfig = bag.clientConfig
+      end
     end
   end
 
@@ -843,8 +861,11 @@ refreshAll = function()
     snapshot.registered = false
     snapshot.terminated = false
     snapshot.loggedIn = false
+    snapshot.version = ""
     snapshot.agent = ""
     snapshot.isDesktopAgent = false
+    snapshot.orgId = ""
+    snapshot.userEmail = ""
     snapshot.ipv4 = ""
     snapshot.ipv4Addresses = {}
     snapshot.dnsServers = {}
@@ -1091,31 +1112,92 @@ local function parentDir(absPath)
   return dir
 end
 
-local function parseStatLine(line)
-  local uidStr, modeStr, fileType = trim(line):match("^(%d+):([0-7]+):(.+)$")
-  if not uidStr or not modeStr or not fileType then
+local function normalizeAbsolutePath(rawPath)
+  if type(rawPath) ~= "string" or rawPath:sub(1, 1) ~= "/" or rawPath:find("[%c]") ~= nil then
+    return nil
+  end
+  local parts = {}
+  for seg in rawPath:gmatch("[^/]+") do
+    if seg == ".." then
+      if #parts > 0 then
+        table.remove(parts)
+      end
+    elseif seg ~= "." then
+      table.insert(parts, seg)
+    end
+  end
+  if #parts == 0 then
+    return "/"
+  end
+  return "/" .. table.concat(parts, "/")
+end
+
+local function pathPrefixes(absPath)
+  local prefixes = { "/" }
+  if absPath == "/" then
+    return prefixes
+  end
+  local acc = ""
+  for seg in absPath:gmatch("[^/]+") do
+    acc = acc .. "/" .. seg
+    table.insert(prefixes, acc)
+  end
+  return prefixes
+end
+
+local function resolveSymlinkTarget(linkPath, rawTarget)
+  if type(rawTarget) ~= "string" then
+    return nil
+  end
+  local target = rawTarget:gsub("[\r\n]+$", "")
+  if target == "" or target:find("[%c]") ~= nil then
+    return nil
+  end
+  if target:sub(1, 1) == "/" then
+    return normalizeAbsolutePath(target)
+  end
+  local base = parentDir(linkPath)
+  if not base then
+    return nil
+  end
+  if base == "/" then
+    return normalizeAbsolutePath("/" .. target)
+  end
+  return normalizeAbsolutePath(base .. "/" .. target)
+end
+
+local function parseNumericStatLine(line)
+  local uidStr, hexModeStr = trim(line):match("^(%d+):([0-9A-Fa-f]+)$")
+  if not uidStr or not hexModeStr then
     return nil
   end
   local uid = tonumber(uidStr)
-  local mode = tonumber(modeStr, 8)
-  if uid == nil or mode == nil then
+  local rawMode = tonumber(hexModeStr, 16)
+  if uid == nil or rawMode == nil then
     return nil
   end
   return {
     uid = uid,
-    mode = mode,
-    fileType = trim(fileType),
+    mode = rawMode,
+    ftype = bit32.band(rawMode, S_IFMT),
   }
 end
 
-local function isNonWritableByGroupOrOther(mode)
-  -- Reject group-write (0020 = 16) or world-write (0002 = 2); 16 + 2 = 18.
-  return bit32.band(mode, 18) == 0
-end
-
-local function isOwnerExecutable(mode)
-  -- Require owner-execute bit (0100 = 64).
-  return bit32.band(mode, 64) ~= 0
+local function isTrustedDirectory(dirPath, info)
+  if info.uid ~= 0 or info.ftype ~= S_IFDIR then
+    return false
+  end
+  if bit32.band(info.mode, MODE_WRITE_GROUP_OTHER) == 0 then
+    return true
+  end
+  -- NixOS /nix/store is root:nixbld mode 1775 (sticky, not world-writable).
+  if dirPath == "/nix/store"
+    and bit32.band(info.mode, S_ISVTX) ~= 0
+    and bit32.band(info.mode, MODE_WRITE_OTHER) == 0
+  then
+    return true
+  end
+  return false
 end
 
 local function splitNonEmptyLines(text)
@@ -1129,84 +1211,112 @@ local function splitNonEmptyLines(text)
   return lines
 end
 
--- Verify that absPath, its parent directory, and its resolved target are all
--- root-owned and not group/world-writable, and that the resolved target is an
--- executable regular file. Fails closed if stat is unavailable or errors.
-local function verifyRootOwnedExecutable(absPath, callback)
+-- Walk every directory and symlink hop from `/` to the final canonical executable.
+-- Uses `stat -c "%u:%f"` (locale-independent numeric UID and hex mode bits) and
+-- single-hop `readlink` so no symlink can traverse a user- or group/world-writable
+-- directory. Calls callback(canonicalPath) on success or callback(nil) on failure.
+local function resolveAndVerifyExecutable(candidatePath, callback)
   local statBin = findFirstExistingPath(TRUSTED_STAT_PATHS)
   if not statBin then
-    callback(false)
-    return
-  end
-  local parent = parentDir(absPath)
-  if not parent then
-    callback(false)
+    callback(nil)
     return
   end
 
-  local lstatLaunched = noctalia.runAsync({ statBin, "-c", "%u:%a:%F", parent, absPath }, function(lRes)
-    if not lRes or lRes.exitCode ~= 0 then
-      callback(false)
+  local function step(currentPath, hops)
+    local norm = normalizeAbsolutePath(currentPath)
+    if not norm or norm == "/" then
+      callback(nil)
       return
     end
-    local lLines = splitNonEmptyLines(lRes.stdout)
-    if #lLines < 2 then
-      callback(false)
-      return
-    end
-    local parentInfo = parseStatLine(lLines[1])
-    local entryInfo = parseStatLine(lLines[2])
-    if not parentInfo or not entryInfo then
-      callback(false)
-      return
-    end
-    if parentInfo.uid ~= 0 or entryInfo.uid ~= 0 then
-      callback(false)
-      return
-    end
-    if parentInfo.fileType == "directory" and not isNonWritableByGroupOrOther(parentInfo.mode) then
-      callback(false)
-      return
-    end
-    if entryInfo.fileType ~= "symbolic link" and not isNonWritableByGroupOrOther(entryInfo.mode) then
-      callback(false)
-      return
+    local prefixes = pathPrefixes(norm)
+    local statArgv = { statBin, "-c", "%u:%f", "--" }
+    for _, p in ipairs(prefixes) do
+      table.insert(statArgv, p)
     end
 
-    local targetLaunched = noctalia.runAsync({ statBin, "-L", "-c", "%u:%a:%F", parent, absPath }, function(tRes)
-      if not tRes or tRes.exitCode ~= 0 then
-        callback(false)
+    local statLaunched = noctalia.runAsync(statArgv, function(res)
+      if not res or res.exitCode ~= 0 then
+        callback(nil)
         return
       end
-      local tLines = splitNonEmptyLines(tRes.stdout)
-      if #tLines < 2 then
-        callback(false)
+      local lines = splitNonEmptyLines(res.stdout)
+      if #lines ~= #prefixes then
+        callback(nil)
         return
       end
-      local resolvedParent = parseStatLine(tLines[1])
-      local resolvedTarget = parseStatLine(tLines[2])
-      if not resolvedParent or not resolvedTarget then
-        callback(false)
-        return
+
+      for i, prefix in ipairs(prefixes) do
+        local info = parseNumericStatLine(lines[i])
+        if not info or info.uid ~= 0 then
+          callback(nil)
+          return
+        end
+
+        if info.ftype == S_IFLNK then
+          if hops >= MAX_SYMLINK_HOPS then
+            callback(nil)
+            return
+          end
+          local readlinkBin = findFirstExistingPath(TRUSTED_READLINK_PATHS)
+          if not readlinkBin then
+            callback(nil)
+            return
+          end
+          local rlLaunched = noctalia.runAsync({ readlinkBin, "--", prefix }, function(rlRes)
+            if not rlRes or rlRes.exitCode ~= 0 then
+              callback(nil)
+              return
+            end
+            local resolvedPrefix = resolveSymlinkTarget(prefix, rlRes.stdout or "")
+            if not resolvedPrefix then
+              callback(nil)
+              return
+            end
+            local nextPath = resolvedPrefix
+            if i < #prefixes then
+              local suffix = norm:sub(#prefix + 1)
+              if resolvedPrefix == "/" then
+                nextPath = suffix
+              else
+                nextPath = resolvedPrefix .. suffix
+              end
+            end
+            step(nextPath, hops + 1)
+          end, PROBE_TIMEOUT_MS)
+          if not rlLaunched then
+            callback(nil)
+          end
+          return
+        end
+
+        if i < #prefixes then
+          if not isTrustedDirectory(prefix, info) then
+            callback(nil)
+            return
+          end
+        else
+          local isTrustedFile = info.ftype == S_IFREG
+            and norm:find("=", 1, true) == nil
+            and bit32.band(info.mode, MODE_WRITE_GROUP_OTHER) == 0
+            and bit32.band(info.mode, MODE_EXEC_OWNER) ~= 0
+          if isTrustedFile then
+            callback(norm)
+          else
+            callback(nil)
+          end
+          return
+        end
       end
-      local parentOk = resolvedParent.uid == 0
-        and resolvedParent.fileType == "directory"
-        and isNonWritableByGroupOrOther(resolvedParent.mode)
-      local targetOk = resolvedTarget.uid == 0
-        and resolvedTarget.fileType == "regular file"
-        and isNonWritableByGroupOrOther(resolvedTarget.mode)
-        and isOwnerExecutable(resolvedTarget.mode)
-      callback(parentOk and targetOk)
+
+      callback(nil)
     end, PROBE_TIMEOUT_MS)
 
-    if not targetLaunched then
-      callback(false)
+    if not statLaunched then
+      callback(nil)
     end
-  end, PROBE_TIMEOUT_MS)
-
-  if not lstatLaunched then
-    callback(false)
   end
+
+  step(candidatePath, 0)
 end
 
 local function resolveVerifiedPrivilegedBin(callback)
@@ -1222,9 +1332,9 @@ local function resolveVerifiedPrivilegedBin(callback)
       callback(nil, "untrusted", candidates[1])
       return
     end
-    verifyRootOwnedExecutable(candidate, function(ok)
-      if ok then
-        callback(candidate, nil, nil)
+    resolveAndVerifyExecutable(candidate, function(canonicalBin)
+      if canonicalBin then
+        callback(canonicalBin, nil, nil)
       else
         tryIndex(idx + 1)
       end
@@ -1326,8 +1436,8 @@ local function runPrivilegedAction(command, subArgs, okMsg, failPrefix, verifyDo
             if rawOut == "" or isExpectedDisconnectedOutput(rawOut) then
               disconnected = true
             else
-              local decoded = noctalia.json.decode(rawOut)
-              disconnected = type(decoded) == "table" and decoded.connected ~= true
+              local okDecode, decoded = pcall(noctalia.json.decode, rawOut)
+              disconnected = okDecode and type(decoded) == "table" and decoded.connected ~= true
             end
           end
           if disconnected then
@@ -1560,6 +1670,17 @@ local function executeAction(command)
       return
     end
 
+    local function isCurrentOrgId(requestedOrgId)
+      if not isValidOrgId(snapshot.orgId) or requestedOrgId ~= snapshot.orgId then
+        return false
+      end
+      local cfg = snapshot.clientConfig
+      if type(cfg) == "table" and cfg.loaded and type(cfg.orgId) == "string" and cfg.orgId ~= "" and cfg.orgId ~= requestedOrgId then
+        return false
+      end
+      return true
+    end
+
     local scope = trim(command.scope)
     local args = { "config", "set", key, validatedValue }
     if scope == "global" then
@@ -1572,7 +1693,7 @@ local function executeAction(command)
         notifyErr(msg)
         return
       end
-      if not isValidOrgId(snapshot.orgId) or requestedOrgId ~= snapshot.orgId then
+      if not isCurrentOrgId(requestedOrgId) then
         local msg = tr("result.stale_config_org", { org = requestedOrgId })
         publishResult(command, false, msg)
         notifyErr(msg)
@@ -1602,7 +1723,13 @@ local function executeAction(command)
       notifyErr(msg)
       return
     end
-    if not isValidOrgId(snapshot.orgId) or requestedOrgId ~= snapshot.orgId then
+    local cfg = snapshot.clientConfig
+    local cfgOrgMismatch = type(cfg) == "table"
+      and cfg.loaded
+      and type(cfg.orgId) == "string"
+      and cfg.orgId ~= ""
+      and cfg.orgId ~= requestedOrgId
+    if not isValidOrgId(snapshot.orgId) or requestedOrgId ~= snapshot.orgId or cfgOrgMismatch then
       local msg = tr("result.stale_config_org", { org = requestedOrgId })
       publishResult(command, false, msg)
       notifyErr(msg)

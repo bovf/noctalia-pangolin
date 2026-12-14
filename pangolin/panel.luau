@@ -47,8 +47,9 @@ local snapshot = noctalia.state.get(STATE_KEY) or {
 }
 
 local tab = "resources" -- "resources" | "sites" | "config"
-local configScope = "global" -- "global" | "org"
+local configScope = "global" -- "global" | "org" | "" (invalidated; requires explicit selection)
 local configOrgId = ""
+local configScopeNotice = false
 local filterText = ""
 local filterKey = 0
 local configInputRev = 0
@@ -95,28 +96,15 @@ local function currentOrgId()
   return noctalia.string.trim(snapshot.orgId)
 end
 
-local function reconcileConfigScope()
-  local activeOrg = currentOrgId()
-  if configScope == "org" then
-    if activeOrg == "" or configOrgId == "" or configOrgId ~= activeOrg then
-      configScope = "global"
-      configOrgId = ""
-    end
-  elseif configOrgId ~= "" then
-    configOrgId = ""
+local function hasValidSelectedScope()
+  if configScope == "global" then
+    return true
   end
-end
-
-local function sendConfigSet(keyName, value)
-  local payload = {
-    key = keyName,
-    value = value,
-    scope = configScope,
-  }
   if configScope == "org" then
-    payload.orgId = configOrgId
+    local activeOrg = currentOrgId()
+    return activeOrg ~= "" and configOrgId ~= "" and configOrgId == activeOrg
   end
-  send("config_set", payload)
+  return false
 end
 
 local function cfgItem(key)
@@ -132,24 +120,92 @@ local function cfgItem(key)
   }
 end
 
-local function syncConfigDrafts()
+local function resetConfigDraftsFromSnapshot(force)
   local cfg = snapshot.clientConfig
+  local activeOrg = currentOrgId()
   if type(cfg) ~= "table" or not cfg.loaded then
+    if force then
+      lastConfigSig = ""
+      mtuDraft = "1280"
+      upstreamDnsDraft = ""
+      matchDomainsDraft = ""
+      configInputRev += 1
+    end
     return
   end
+
+  local cfgOrg = type(cfg.orgId) == "string" and noctalia.string.trim(cfg.orgId) or ""
+  local cfgStaleForOrg = activeOrg ~= "" and cfgOrg ~= "" and cfgOrg ~= activeOrg
+  if cfgStaleForOrg then
+    if force then
+      lastConfigSig = ""
+      mtuDraft = "1280"
+      upstreamDnsDraft = ""
+      matchDomainsDraft = ""
+      configInputRev += 1
+    end
+    return
+  end
+
   local mtuVal = cfgItem("up.mtu").effective
   if mtuVal == "" then
     mtuVal = "1280"
   end
   local upstreamVal = cfgItem("up.upstream_dns").effective
   local matchVal = cfgItem("up.match_domains_dns").effective
-  local sig = `{cfg.orgId or ""}|{mtuVal}|{upstreamVal}|{matchVal}`
-  if sig ~= lastConfigSig then
+
+  local sig = `{activeOrg}|{cfgOrg}|{mtuVal}|{upstreamVal}|{matchVal}`
+  if force or sig ~= lastConfigSig then
     lastConfigSig = sig
     mtuDraft = mtuVal
     upstreamDnsDraft = upstreamVal
     matchDomainsDraft = matchVal
     configInputRev += 1
+  end
+end
+
+local function syncConfigDrafts()
+  resetConfigDraftsFromSnapshot(false)
+end
+
+local function reconcileConfigScope()
+  local activeOrg = currentOrgId()
+  if configScope == "org" then
+    if activeOrg == "" or configOrgId == "" or configOrgId ~= activeOrg then
+      configScope = ""
+      configOrgId = ""
+      configScopeNotice = true
+      resetConfigDraftsFromSnapshot(true)
+    end
+  elseif configOrgId ~= "" then
+    configOrgId = ""
+  end
+end
+
+local function sendConfigSet(keyName, value)
+  reconcileConfigScope()
+  if configScope == "global" then
+    send("config_set", {
+      key = keyName,
+      value = value,
+      scope = "global",
+    })
+    return
+  end
+  if configScope == "org" and configOrgId ~= "" and configOrgId == currentOrgId() then
+    send("config_set", {
+      key = keyName,
+      value = value,
+      scope = "org",
+      orgId = configOrgId,
+    })
+    return
+  end
+  configScopeNotice = true
+  feedback = tr("panel.config.scope_reselect")
+  feedbackError = true
+  if panelOpen then
+    render()
   end
 end
 
@@ -770,6 +826,7 @@ local function configToggleRow(keyName, titleText, descText)
   local checked = item.effective == "true"
   local locked = item.serverManaged == true
   local busy = snapshot.busy == true
+  local scopeReady = hasValidSelectedScope()
 
   local titleRow = {
     ui.label({
@@ -803,7 +860,7 @@ local function configToggleRow(keyName, titleText, descText)
     ui.toggle({
       key = "toggle-" .. keyName,
       checked = checked,
-      enabled = not busy and not locked,
+      enabled = not busy and not locked and scopeReady,
       onChange = function(val)
         sendConfigSet(keyName, val == "true")
       end,
@@ -815,6 +872,7 @@ local function configInputRow(keyName, titleText, placeholderText, valueText, on
   local item = cfgItem(keyName)
   local locked = item.serverManaged == true
   local busy = snapshot.busy == true
+  local scopeReady = hasValidSelectedScope()
 
   local headerRow = {
     ui.label({
@@ -840,7 +898,7 @@ local function configInputRow(keyName, titleText, placeholderText, valueText, on
         placeholder = placeholderText,
         flexGrow = 1,
         controlSize = "sm",
-        enabled = not busy and not locked,
+        enabled = not busy and not locked and scopeReady,
         onChange = onChangeName,
         onSubmit = onSaveName,
       }),
@@ -849,7 +907,7 @@ local function configInputRow(keyName, titleText, placeholderText, valueText, on
         text = tr("actions.save"),
         variant = "outline",
         controlSize = "sm",
-        enabled = not busy and not locked,
+        enabled = not busy and not locked and scopeReady,
         onClick = onSaveName,
       }),
     }),
@@ -872,7 +930,12 @@ local function configTabBody()
 
   reconcileConfigScope()
   local busy = snapshot.busy == true
-  local hasOrg = currentOrgId() ~= ""
+  local activeOrg = currentOrgId()
+  local hasOrg = activeOrg ~= ""
+  local cfgOrg = type(cfg.orgId) == "string" and noctalia.string.trim(cfg.orgId) or ""
+  if hasOrg and cfgOrg ~= "" and cfgOrg ~= activeOrg then
+    return emptyState("loader", tr("panel.loading"))
+  end
   local exitItem = cfgItem("up.exit_node_resource_id")
   local exitLabel = exitItem.effective ~= ""
     and tr("panel.config.exit_active", { id = exitItem.effective })
@@ -928,8 +991,19 @@ local function configTabBody()
 
   local scopeCardChildren = {
     ui.row({ gap = 6, align = "center" }, scopeButtons),
-    ui.row({ gap = 6, align = "center" }, accountActions),
   }
+
+  if configScopeNotice or not hasValidSelectedScope() then
+    table.insert(scopeCardChildren, ui.label({
+      key = "scope-reselect-notice",
+      text = tr("panel.config.scope_reselect"),
+      fontSize = 10,
+      color = "error",
+      maxLines = 2,
+    }))
+  end
+
+  table.insert(scopeCardChildren, ui.row({ gap = 6, align = "center" }, accountActions))
 
   if cfg.hasOrgOverrides and hasOrg then
     table.insert(scopeCardChildren, ui.button({
@@ -1261,9 +1335,15 @@ function onTabConfig()
 end
 
 function onScopeGlobal()
-  if configScope ~= "global" or configOrgId ~= "" then
+  if configScope ~= "global" or configOrgId ~= "" or configScopeNotice then
     configScope = "global"
     configOrgId = ""
+    configScopeNotice = false
+    if feedback == tr("panel.config.scope_reselect") then
+      feedback = ""
+      feedbackError = false
+    end
+    syncConfigDrafts()
     render()
   end
 end
@@ -1271,16 +1351,19 @@ end
 function onScopeOrg()
   local activeOrg = currentOrgId()
   if activeOrg == "" then
-    if configScope ~= "global" or configOrgId ~= "" then
-      configScope = "global"
-      configOrgId = ""
-      render()
-    end
+    reconcileConfigScope()
+    render()
     return
   end
-  if configScope ~= "org" or configOrgId ~= activeOrg then
+  if configScope ~= "org" or configOrgId ~= activeOrg or configScopeNotice then
     configScope = "org"
     configOrgId = activeOrg
+    configScopeNotice = false
+    if feedback == tr("panel.config.scope_reselect") then
+      feedback = ""
+      feedbackError = false
+    end
+    syncConfigDrafts()
     render()
   end
 end
@@ -1302,10 +1385,19 @@ function onResetOrgConfig()
 end
 
 function onMtuChange(value)
+  reconcileConfigScope()
+  if not hasValidSelectedScope() then
+    return
+  end
   mtuDraft = type(value) == "string" and value or ""
 end
 
 function onSaveMtu(value)
+  reconcileConfigScope()
+  if not hasValidSelectedScope() then
+    sendConfigSet("up.mtu", "")
+    return
+  end
   if type(value) == "string" then
     mtuDraft = value
   end
@@ -1313,10 +1405,19 @@ function onSaveMtu(value)
 end
 
 function onUpstreamDnsChange(value)
+  reconcileConfigScope()
+  if not hasValidSelectedScope() then
+    return
+  end
   upstreamDnsDraft = type(value) == "string" and value or ""
 end
 
 function onSaveUpstreamDns(value)
+  reconcileConfigScope()
+  if not hasValidSelectedScope() then
+    sendConfigSet("up.upstream_dns", "")
+    return
+  end
   if type(value) == "string" then
     upstreamDnsDraft = value
   end
@@ -1324,10 +1425,19 @@ function onSaveUpstreamDns(value)
 end
 
 function onMatchDomainsChange(value)
+  reconcileConfigScope()
+  if not hasValidSelectedScope() then
+    return
+  end
   matchDomainsDraft = type(value) == "string" and value or ""
 end
 
 function onSaveMatchDomains(value)
+  reconcileConfigScope()
+  if not hasValidSelectedScope() then
+    sendConfigSet("up.match_domains_dns", "")
+    return
+  end
   if type(value) == "string" then
     matchDomainsDraft = value
   end
