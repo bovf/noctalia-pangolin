@@ -11,6 +11,8 @@ local MAX_ALIASES = 500
 local STUCK_SEC = 25
 local PROBE_TIMEOUT_MS = 15000
 local ACTION_TIMEOUT_MS = 60000
+local DOWN_VERIFY_INTERVAL_MS = 300
+local DOWN_VERIFY_MAX_ATTEMPTS = 12
 
 local PRIVILEGED_SYSTEM_PATH =
   "/run/current-system/sw/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -127,6 +129,7 @@ local refreshPending = false
 local refreshAgain = false
 local refreshStartedAt = 0
 local actionBusy = false
+local downVerify = nil
 local dataSignature = ""
 local authChecked = false
 local hasSampledConnection = false
@@ -728,7 +731,9 @@ local function forceUnstick(reason)
   if snapshot.error == "" then
     snapshot.error = reason
   end
-  noctalia.setUpdateInterval(refreshIntervalMs())
+  if not downVerify then
+    noctalia.setUpdateInterval(refreshIntervalMs())
+  end
   publishSnapshot()
 end
 
@@ -826,7 +831,9 @@ local function applyBag(bag, errors)
 
   refreshPending = false
   refreshStartedAt = 0
-  noctalia.setUpdateInterval(refreshIntervalMs())
+  if not downVerify then
+    noctalia.setUpdateInterval(refreshIntervalMs())
+  end
 
   if available then
     pcall(maybeNotifyConnectionChange, nextConnected, nextOrg)
@@ -837,6 +844,9 @@ local function applyBag(bag, errors)
 end
 
 refreshAll = function()
+  if downVerify then
+    return
+  end
   if refreshPending and refreshStartedAt > 0 and (nowSec() - refreshStartedAt) >= STUCK_SEC then
     forceUnstick("refresh timed out")
   end
@@ -921,7 +931,9 @@ refreshAll = function()
       snapshot.error = "refresh failed: " .. tostring(errApply)
       refreshPending = false
       refreshStartedAt = 0
-      noctalia.setUpdateInterval(refreshIntervalMs())
+      if not downVerify then
+        noctalia.setUpdateInterval(refreshIntervalMs())
+      end
       publishSnapshot()
     end
     if refreshAgain then
@@ -1391,6 +1403,52 @@ local function buildElevatedArgv(mode, bin, subArgs)
   return argv, nil
 end
 
+local function isStatusDisconnected(stRes)
+  if not stRes or stRes.exitCode ~= 0 then
+    local stMsg = trim(stRes and (stRes.stderr ~= "" and stRes.stderr or stRes.stdout) or "")
+    return isExpectedDisconnectedOutput(stMsg)
+  end
+  local rawOut = trim(stRes.stdout)
+  if rawOut == "" or isExpectedDisconnectedOutput(rawOut) then
+    return true
+  end
+  local okDecode, decoded = pcall(noctalia.json.decode, rawOut)
+  return okDecode and type(decoded) == "table" and (decoded.connected ~= true or decoded.terminated == true)
+end
+
+local function pollDownVerify()
+  local dv = downVerify
+  if not dv or dv.inFlight then
+    return
+  end
+  dv.inFlight = true
+  dv.attempts += 1
+  local launched = noctalia.runAsync({ dv.statusBin, "status", "--json" }, function(stRes)
+    if downVerify ~= dv then
+      return
+    end
+    dv.inFlight = false
+    if isStatusDisconnected(stRes) then
+      downVerify = nil
+      noctalia.setUpdateInterval(refreshIntervalMs())
+      finishAction(dv.command, true, dv.okMsg)
+      return
+    end
+    if dv.attempts >= DOWN_VERIFY_MAX_ATTEMPTS then
+      downVerify = nil
+      noctalia.setUpdateInterval(refreshIntervalMs())
+      finishAction(dv.command, false, tr("result.failed", { error = dv.detail }))
+      return
+    end
+    noctalia.setUpdateInterval(DOWN_VERIFY_INTERVAL_MS)
+  end, PROBE_TIMEOUT_MS)
+  if not launched then
+    downVerify = nil
+    noctalia.setUpdateInterval(refreshIntervalMs())
+    finishAction(dv.command, false, tr("result.failed", { error = dv.detail }))
+  end
+end
+
 local function runPrivilegedAction(command, subArgs, okMsg, failPrefix, verifyDownOnTtyErr)
   if actionBusy then
     publishResult(command, false, tr("result.busy"))
@@ -1423,32 +1481,19 @@ local function runPrivilegedAction(command, subArgs, okMsg, failPrefix, verifyDo
         detail = failPrefix
       end
       -- pangolin down sends Exit() to /var/run/olm.sock and then starts a Bubble Tea
-      -- spinner that can error on /dev/tty when run headlessly. Verify whether the
-      -- tunnel actually stopped before reporting a failure.
+      -- spinner that errors on /dev/tty when run headlessly. Olm takes ~1s to restore
+      -- DNS and stop, so poll status briefly before reporting a failure.
       if verifyDownOnTtyErr and isTtyOutputError(detail) then
-        local verified = noctalia.runAsync({ statusBin, "status", "--json" }, function(stRes)
-          local disconnected = false
-          if not stRes or stRes.exitCode ~= 0 then
-            local stMsg = trim(stRes and (stRes.stderr ~= "" and stRes.stderr or stRes.stdout) or "")
-            disconnected = isExpectedDisconnectedOutput(stMsg)
-          else
-            local rawOut = trim(stRes.stdout)
-            if rawOut == "" or isExpectedDisconnectedOutput(rawOut) then
-              disconnected = true
-            else
-              local okDecode, decoded = pcall(noctalia.json.decode, rawOut)
-              disconnected = okDecode and type(decoded) == "table" and decoded.connected ~= true
-            end
-          end
-          if disconnected then
-            finishAction(command, true, okMsg)
-          else
-            finishAction(command, false, tr("result.failed", { error = detail }))
-          end
-        end, PROBE_TIMEOUT_MS)
-        if verified then
-          return
-        end
+        downVerify = {
+          command = command,
+          statusBin = statusBin,
+          okMsg = okMsg,
+          detail = detail,
+          attempts = 0,
+          inFlight = false,
+        }
+        pollDownVerify()
+        return
       end
       finishAction(command, false, tr("result.failed", { error = detail }))
     end, ACTION_TIMEOUT_MS)
@@ -1860,11 +1905,17 @@ noctalia.setUpdateInterval(refreshIntervalMs())
 refreshAll()
 
 function update()
+  if downVerify then
+    pollDownVerify()
+    return
+  end
   refreshAll()
 end
 
 function onConfigChanged()
-  noctalia.setUpdateInterval(refreshIntervalMs())
+  if not downVerify then
+    noctalia.setUpdateInterval(refreshIntervalMs())
+  end
   refreshPending = false
   refreshStartedAt = 0
   refreshAll()

@@ -626,10 +626,117 @@ Mock.assertEq(snap.orgId, "third-team", "switched to third-team")
 Mock.assertEq(snap.aliasCount, 0, "stale aliases cleared on org switch when probe fails")
 Mock.assertEq(snap.clientConfig.loaded, false, "stale clientConfig cleared on org switch when probe fails")
 
--- Throwing json.decode inside verifyDownOnTtyErr does not wedge actionBusy.
+-- Delayed olm shutdown after Bubble Tea /dev/tty error retries status via update() and succeeds cleanly.
+local downChecksRemaining = 2
+local downStatusMode = "delayed"
+Mock.setRunAsyncHandler(function(argv, cb)
+  if argv[1] == "/usr/bin/stat" or argv[1] == "/run/current-system/sw/bin/stat" then
+    return handleStat(argv, cb)
+  elseif argv[1] == "/usr/bin/readlink" or argv[1] == "/run/current-system/sw/bin/readlink" then
+    return handleReadlink(argv, cb)
+  elseif argv[1] == "/usr/bin/pkexec" then
+    cb({ exitCode = 1, stdout = "", stderr = "Error: could not open a new TTY: open /dev/tty: no such device or address" })
+    return true
+  elseif argv[2] == "status" and argv[3] == "--json" then
+    if downStatusMode == "delayed" then
+      if downChecksRemaining > 0 then
+        downChecksRemaining -= 1
+        cb({ exitCode = 0, stdout = CLI_STATUS_JSON, stderr = "" })
+      else
+        cb({ exitCode = 0, stdout = "No client is currently running\n", stderr = "" })
+      end
+    else
+      cb({ exitCode = 0, stdout = "not-json", stderr = "" })
+    end
+  elseif argv[2] == "auth" and argv[3] == "status" then
+    cb({ exitCode = 0, stdout = authStdout, stderr = "" })
+  elseif argv[2] == "list" and argv[3] == "aliases" then
+    cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
+  elseif argv[2] == "config" and argv[3] == "effective" then
+    cb({ exitCode = 0, stdout = secondConfig, stderr = "" })
+  end
+  return true
+end)
+noctalia.state.set("pangolin.cmd", { action = "down", requestId = "panel-tty-delayed" })
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, true, "waits while olm is still shutting down")
+Mock.assertEq(Mock.getUpdateInterval(), 300, "polls status at 300ms while verifying shutdown")
+update()
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, true, "still waiting on second check")
+update()
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, false, "clears busy once olm stops")
+Mock.assertEq(noctalia.state.get("pangolin.result").ok, true, "delayed shutdown succeeds with no false TTY error")
+Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.down", "delayed shutdown shows disconnected message")
+Mock.assertEq(Mock.getUpdateInterval(), 10000, "restores normal refresh interval after shutdown verification")
+
+-- An in-flight refresh completing mid-downVerify does not overwrite the 300ms poll interval.
+local deferredAuthCb = nil
+downChecksRemaining = 2
+downStatusMode = "delayed"
+Mock.setRunAsyncHandler(function(argv, cb)
+  if argv[1] == "/usr/bin/stat" or argv[1] == "/run/current-system/sw/bin/stat" then
+    return handleStat(argv, cb)
+  elseif argv[1] == "/usr/bin/readlink" or argv[1] == "/run/current-system/sw/bin/readlink" then
+    return handleReadlink(argv, cb)
+  elseif argv[1] == "/usr/bin/pkexec" then
+    cb({ exitCode = 1, stdout = "", stderr = "Error: could not open a new TTY: open /dev/tty: no such device or address" })
+    return true
+  elseif argv[2] == "status" and argv[3] == "--json" then
+    if downChecksRemaining > 0 then
+      downChecksRemaining -= 1
+      cb({ exitCode = 0, stdout = CLI_STATUS_JSON, stderr = "" })
+    else
+      cb({ exitCode = 0, stdout = "No client is currently running\n", stderr = "" })
+    end
+  elseif argv[2] == "auth" and argv[3] == "status" then
+    if deferredAuthCb == nil then
+      deferredAuthCb = cb
+    else
+      cb({ exitCode = 0, stdout = authStdout, stderr = "" })
+    end
+  elseif argv[2] == "list" and argv[3] == "aliases" then
+    cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
+  elseif argv[2] == "config" and argv[3] == "effective" then
+    cb({ exitCode = 0, stdout = secondConfig, stderr = "" })
+  end
+  return true
+end)
+update() -- starts a background refreshAll() paused on auth status
+Mock.assertEq(deferredAuthCb ~= nil, true, "background refresh paused mid-flight")
+noctalia.state.set("pangolin.cmd", { action = "down", requestId = "panel-tty-inflight" })
+Mock.assertEq(Mock.getUpdateInterval(), 300, "downVerify sets 300ms poll interval")
+deferredAuthCb({ exitCode = 0, stdout = authStdout, stderr = "" })
+Mock.assertEq(Mock.getUpdateInterval(), 300, "in-flight refresh completing mid-downVerify keeps 300ms interval")
+update()
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, false, "downVerify completes cleanly after in-flight refresh")
+Mock.assertEq(Mock.getUpdateInterval(), 10000, "restores normal refresh interval once downVerify finishes")
+
+-- Throwing json.decode inside verifyDownOnTtyErr exhausts retries cleanly and does not wedge actionBusy.
+downStatusMode = "bad"
+Mock.setRunAsyncHandler(function(argv, cb)
+  if argv[1] == "/usr/bin/stat" or argv[1] == "/run/current-system/sw/bin/stat" then
+    return handleStat(argv, cb)
+  elseif argv[1] == "/usr/bin/readlink" or argv[1] == "/run/current-system/sw/bin/readlink" then
+    return handleReadlink(argv, cb)
+  elseif argv[1] == "/usr/bin/pkexec" then
+    cb({ exitCode = 1, stdout = "", stderr = "Error: could not open a new TTY: open /dev/tty: no such device or address" })
+    return true
+  elseif argv[2] == "status" and argv[3] == "--json" then
+    cb({ exitCode = 0, stdout = "not-json", stderr = "" })
+  elseif argv[2] == "auth" and argv[3] == "status" then
+    cb({ exitCode = 0, stdout = authStdout, stderr = "" })
+  elseif argv[2] == "list" and argv[3] == "aliases" then
+    cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
+  elseif argv[2] == "config" and argv[3] == "effective" then
+    cb({ exitCode = 0, stdout = secondConfig, stderr = "" })
+  end
+  return true
+end)
 local realDecode = noctalia.json.decode
 noctalia.json.decode = function() error("boom") end
 noctalia.state.set("pangolin.cmd", { action = "down", requestId = "panel-tty-throw" })
+for _ = 1, 11 do
+  update()
+end
 noctalia.json.decode = realDecode
 Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, false, "actionBusy cleared even if json.decode throws")
 Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "failed down reports error cleanly")
