@@ -366,25 +366,39 @@ local function connectionCard()
   end
 
   if not snapshot.loggedIn and not snapshot.connected and not snapshot.loading then
-    return ui.column({
-      gap = 8,
-      padding = 10,
-      fill = "surface_container",
-      radius = 10,
-      border = "outline_variant",
-      borderWidth = 1,
-    }, {
-      ui.row({ gap = 8, align = "center" }, {
-        ui.glyph({ name = "user-plus", size = 18, color = "primary" }),
-        ui.label({ text = tr("panel.logged_out_title"), fontWeight = "bold", flexGrow = 1 }),
-      }),
+    local isCompanion = snapshot.companionMode == true
+    local headerChildren = {
+      ui.glyph({ name = "user-plus", size = 18, color = "primary" }),
+      ui.label({ text = tr("panel.logged_out_title"), fontWeight = "bold", flexGrow = 1 }),
+    }
+    if isCompanion then
+      table.insert(headerChildren, badgePill(tr("panel.agent_desktop"), "surface_container_high", "on_surface"))
+    end
+
+    local cardItems = {
+      ui.row({ gap = 8, align = "center" }, headerChildren),
       ui.label({
-        text = tr("panel.logged_out_body"),
+        text = isCompanion and tr("panel.companion_logged_out_body") or tr("panel.logged_out_body"),
         fontSize = 11,
         color = "on_surface_variant",
-        maxLines = 3,
+        maxLines = 4,
       }),
-      ui.row({ gap = 6 }, {
+    }
+
+    if isCompanion then
+      if snapshot.desktopClientInstalled then
+        table.insert(cardItems, ui.row({ gap = 6 }, {
+          ui.button({
+            text = tr("actions.open_client"),
+            glyph = "external-link",
+            variant = "primary",
+            controlSize = "sm",
+            onClick = "onOpenDesktopClient",
+          }),
+        }))
+      end
+    else
+      table.insert(cardItems, ui.row({ gap = 6 }, {
         ui.button({
           text = tr("actions.login"),
           glyph = "terminal-2",
@@ -392,8 +406,17 @@ local function connectionCard()
           controlSize = "sm",
           onClick = "onLogin",
         }),
-      }),
-    })
+      }))
+    end
+
+    return ui.column({
+      gap = 8,
+      padding = 10,
+      fill = "surface_container",
+      radius = 10,
+      border = "outline_variant",
+      borderWidth = 1,
+    }, cardItems)
   end
 
   local titleText = snapshot.orgId ~= "" and snapshot.orgId or tr("title")

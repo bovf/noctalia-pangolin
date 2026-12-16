@@ -547,13 +547,15 @@ Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "out-of-range mtu
 noctalia.state.set("pangolin.cmd", { action = "config_set", key = "up.upstream_dns", value = "1.1.1.1;rm -rf /", scope = "global", requestId = "panel-bad3" })
 Mock.assertEq(lastConfigArgv, nil, "unsafe upstream_dns blocked")
 
--- Terminal pickers for org and exit node.
+-- Terminal pickers for org and exit node (including hold-on-error suffix).
+local HOLD_SUFFIX =
+  '; rc=$?; if [ "$rc" -ne 0 ]; then printf \'\\nCommand exited with status %d. Press Enter to close...\' "$rc"; read -r _; fi'
 Mock.resetCalls()
 noctalia.state.set("pangolin.cmd", { action = "select_org", requestId = "panel-sel1" })
-Mock.assertEq(Mock.runInTerminalCalls[1], "'pangolin' 'select' 'org'", "select_org terminal cmd")
+Mock.assertEq(Mock.runInTerminalCalls[1], "'pangolin' 'select' 'org'" .. HOLD_SUFFIX, "select_org terminal cmd")
 
 noctalia.state.set("pangolin.cmd", { action = "select_exit_node", requestId = "panel-sel2" })
-Mock.assertEq(Mock.runInTerminalCalls[2], "'pangolin' 'select' 'exit-node'", "select_exit_node terminal cmd")
+Mock.assertEq(Mock.runInTerminalCalls[2], "'pangolin' 'select' 'exit-node'" .. HOLD_SUFFIX, "select_exit_node terminal cmd")
 
 -- 7. Security validation on hostnames, SSH users, and URLs.
 Mock.resetCalls()
@@ -741,12 +743,63 @@ noctalia.json.decode = realDecode
 Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, false, "actionBusy cleared even if json.decode throws")
 Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "failed down reports error cleanly")
 
+-- 8b. Pangolin Linux companion mode while signed out sets companionMode without false errors,
+-- launches pangolin-client on login when installed, and reports companion notice when absent.
+Mock.setCommandExists("pangolin-client", true)
+Mock.setRunAsyncHandler(function(argv, cb)
+  if argv[2] == "status" and argv[3] == "--json" then
+    cb({
+      exitCode = 1,
+      stdout = "",
+      stderr = "Error: Companion mode is enabled but the Pangolin Linux is not ready to use\nOpen Pangolin Linux and log in.\n",
+    })
+  elseif argv[2] == "auth" and argv[3] == "status" then
+    cb({
+      exitCode = 1,
+      stdout = "Status: not logged in\nOpen Pangolin Linux to log in\nOr run 'pangolin companion disable' to use standalone CLI auth\n",
+      stderr = "",
+    })
+  elseif argv[2] == "list" or argv[2] == "config" then
+    cb({ exitCode = 1, stdout = "", stderr = "Status: not logged in\n" })
+  end
+  return true
+end)
+Mock.resetCalls()
+update()
+snap = noctalia.state.get("pangolin.snapshot")
+Mock.assertEq(snap.available, true, "companion mode logged out stays available")
+Mock.assertEq(snap.loggedIn, false, "companion mode logged out sets loggedIn=false")
+Mock.assertEq(snap.companionMode, true, "companion mode detected from CLI output")
+Mock.assertEq(snap.error, "", "companion mode logged out does not surface false status error")
+
+Mock.resetCalls()
+noctalia.state.set("pangolin.cmd", { action = "login", requestId = "panel-comp-login" })
+Mock.assertEq(#Mock.runInTerminalCalls, 0, "companion login does not open failing CLI terminal")
+Mock.assertEq(Mock.runAsyncCalls[1].cmd[1], "pangolin-client", "companion login launches pangolin-client when installed")
+Mock.assertEq(noctalia.state.get("pangolin.result").ok, true, "companion login reports success")
+
+Mock.resetCalls()
+noctalia.state.set("pangolin.cmd", { action = "select_org", requestId = "panel-comp-org" })
+Mock.assertEq(#Mock.runInTerminalCalls, 0, "companion mode blocks CLI select_org terminal")
+Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "companion select_org reports managed error")
+Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.companion_auth_managed", "companion select_org message")
+
+Mock.setCommandExists("pangolin-client", false)
+update()
+Mock.resetCalls()
+noctalia.state.set("pangolin.cmd", { action = "login", requestId = "panel-comp-login-noclient" })
+Mock.assertEq(#Mock.runInTerminalCalls, 0, "companion login without desktop client does not open failing CLI terminal")
+Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "companion login without client reports managed error")
+Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.companion_auth_managed", "companion login message")
+Mock.setCommandExists("pangolin-client", true)
+
 -- 9. Missing CLI path clears stale orgId/userEmail/version too.
 Mock.setCommandExists("pangolin", false)
 Mock.resetCalls()
 onConfigChanged()
 snap = noctalia.state.get("pangolin.snapshot")
 Mock.assertEq(snap.installed, false, "missing CLI sets installed=false")
+Mock.assertEq(snap.companionMode, false, "missing CLI clears companionMode")
 Mock.assertEq(snap.orgId, "", "missing CLI clears stale orgId")
 Mock.assertEq(snap.userEmail, "", "missing CLI clears stale userEmail")
 Mock.assertEq(#Mock.runAsyncCalls, 0, "no subprocess spawned when CLI missing")

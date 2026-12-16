@@ -91,14 +91,26 @@ end
 local function quickActions()
   local rows = {}
 
+  local addedDesktopClient = false
   if not snapshot.loggedIn and not snapshot.connected then
-    table.insert(rows, {
-      id = "act:login",
-      title = tr("launcher.actions.login"),
-      subtitle = tr("launcher.actions.login_sub"),
-      glyph = "user-plus",
-      keywords = "login auth sign in",
-    })
+    if snapshot.companionMode and snapshot.desktopClientInstalled then
+      addedDesktopClient = true
+      table.insert(rows, {
+        id = "act:desktop-client",
+        title = tr("launcher.actions.desktop_client"),
+        subtitle = tr("launcher.actions.desktop_client_sub"),
+        glyph = "external-link",
+        keywords = "login auth sign in desktop client gui app",
+      })
+    else
+      table.insert(rows, {
+        id = "act:login",
+        title = tr("launcher.actions.login"),
+        subtitle = tr("launcher.actions.login_sub"),
+        glyph = "user-plus",
+        keywords = "login auth sign in",
+      })
+    end
   elseif snapshot.connected then
     table.insert(rows, {
       id = "act:down",
@@ -152,7 +164,7 @@ local function quickActions()
     })
   end
 
-  if snapshot.desktopClientInstalled and snapshot.isDesktopAgent then
+  if snapshot.desktopClientInstalled and (snapshot.isDesktopAgent or snapshot.companionMode) and not addedDesktopClient then
     table.insert(rows, {
       id = "act:desktop-client",
       title = tr("launcher.actions.desktop_client"),

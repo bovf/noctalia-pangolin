@@ -297,6 +297,18 @@ icon = Mock.panelRenderTree.children[1].children[1]
 Mock.assertEq(icon.props.path, "icons/pangolin-light.svg", "light panel icon")
 Mock.assertEq(icon.props.opacity, 0.7, "disconnected icon is dimmed")
 Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.logged_out_title"), "logged out card shown")
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.logged_out_body"), "standalone logged out body shown")
+
+publish({ loggedIn = false, connected = false, companionMode = true, desktopClientInstalled = true, aliases = {}, aliasCount = 0 })
+Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.companion_logged_out_body"), "companion logged out body shown")
+local openClientBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.onClick == "onOpenDesktopClient"
+end)
+local cliLoginBtns = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.onClick == "onLogin"
+end)
+Mock.assertEq(#openClientBtns, 1, "companion logged out shows Open Client button")
+Mock.assertEq(#cliLoginBtns, 0, "companion logged out hides CLI Log In button")
 
 publish({ installed = false, available = false, connected = false, loggedIn = false })
 Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "panel.missing_title"), "missing CLI card shown")

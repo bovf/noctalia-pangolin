@@ -102,6 +102,7 @@ local snapshot = {
   registered = false,
   terminated = false,
   loggedIn = false,
+  companionMode = false,
   version = "",
   agent = "",
   isDesktopAgent = false,
@@ -280,12 +281,15 @@ local function shellQuote(value)
   return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
 end
 
+local TERMINAL_HOLD_ON_ERROR =
+  '; rc=$?; if [ "$rc" -ne 0 ]; then printf \'\\nCommand exited with status %d. Press Enter to close...\' "$rc"; read -r _; fi'
+
 local function terminalCommand(argv)
   local parts = {}
   for _, arg in ipairs(argv) do
     table.insert(parts, shellQuote(arg))
   end
-  return table.concat(parts, " ")
+  return table.concat(parts, " ") .. TERMINAL_HOLD_ON_ERROR
 end
 
 local OCTET_BITS = {
@@ -502,10 +506,19 @@ local function isTtyOutputError(text)
     or low:find("open tty", 1, true) ~= nil
 end
 
+local function isCompanionModeOutput(text)
+  local low = string.lower(tostring(text or ""))
+  return low:find("companion mode is enabled", 1, true) ~= nil
+    or low:find("pangolin companion", 1, true) ~= nil
+    or low:find("open pangolin linux to log in", 1, true) ~= nil
+    or low:find("managed by pangolin linux", 1, true) ~= nil
+end
+
 local function parseAuthStatus(stdout, stderr, exitCode)
   local parsed = {
     ok = false,
     loggedIn = false,
+    companionMode = false,
     dashboardUrl = "",
     userEmail = "",
     orgId = "",
@@ -514,7 +527,10 @@ local function parseAuthStatus(stdout, stderr, exitCode)
   local combined = tostring(stdout or "")
   if combined == "" then
     combined = tostring(stderr or "")
+  elseif tostring(stderr or "") ~= "" then
+    combined = combined .. "\n" .. tostring(stderr)
   end
+  parsed.companionMode = isCompanionModeOutput(combined)
 
   local sawStatusLine = false
   for line in (combined .. "\n"):gmatch("(.-)\n") do
@@ -692,6 +708,7 @@ local function buildSignature()
     asString(snapshot.available),
     asString(snapshot.connected),
     asString(snapshot.loggedIn),
+    asString(snapshot.companionMode),
     snapshot.orgId,
     snapshot.userEmail,
     snapshot.agent,
@@ -808,6 +825,7 @@ local function applyBag(bag, errors)
   snapshot.registered = nextRegistered
   snapshot.terminated = nextTerminated
   snapshot.loggedIn = auth.loggedIn == true
+  snapshot.companionMode = (auth.companionMode == true) or (bag.companionMode == true)
   snapshot.version = nextVersion
   snapshot.agent = nextAgent
   snapshot.isDesktopAgent = nextIsDesktop
@@ -871,6 +889,7 @@ refreshAll = function()
     snapshot.registered = false
     snapshot.terminated = false
     snapshot.loggedIn = false
+    snapshot.companionMode = false
     snapshot.version = ""
     snapshot.agent = ""
     snapshot.isDesktopAgent = false
@@ -910,6 +929,7 @@ refreshAll = function()
     status = nil,
     statusDisconnected = false,
     statusParseError = false,
+    companionMode = false,
     auth = nil,
     aliases = nil,
     aliasesLoaded = false,
@@ -1015,7 +1035,10 @@ refreshAll = function()
     local okInner, errInner = pcall(function()
       if not result or result.exitCode ~= 0 then
         local msg = trim(result and (result.stderr ~= "" and result.stderr or result.stdout) or "status failed")
-        if isExpectedDisconnectedOutput(msg) then
+        if isCompanionModeOutput(msg) then
+          bag.companionMode = true
+          bag.statusDisconnected = true
+        elseif isExpectedDisconnectedOutput(msg) then
           bag.statusDisconnected = true
         else
           table.insert(errors, msg ~= "" and msg or "status failed")
@@ -1023,6 +1046,11 @@ refreshAll = function()
         return
       end
       local rawOut = trim(result.stdout)
+      if isCompanionModeOutput(rawOut) then
+        bag.companionMode = true
+        bag.statusDisconnected = true
+        return
+      end
       if rawOut == "" or isExpectedDisconnectedOutput(rawOut) then
         bag.statusDisconnected = true
         return
@@ -1790,11 +1818,23 @@ local function executeAction(command)
   end
 
   if action == "select_org" then
+    if snapshot.companionMode then
+      local msg = tr("result.companion_auth_managed")
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
     runTerminalSubcommand(command, { "select", "org" }, tr("result.select_org_started"))
     return
   end
 
   if action == "select_exit_node" then
+    if snapshot.companionMode then
+      local msg = tr("result.companion_auth_managed")
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
     runTerminalSubcommand(command, { "select", "exit-node" }, tr("result.select_exit_started"))
     return
   end
@@ -1881,6 +1921,19 @@ local function executeAction(command)
   end
 
   if action == "login" then
+    if snapshot.companionMode then
+      if snapshot.desktopClientInstalled then
+        noctalia.runAsync({ "pangolin-client" })
+        local msg = tr("result.desktop_opened")
+        publishResult(command, true, msg)
+        notifyOk(msg)
+      else
+        local msg = tr("result.companion_auth_managed")
+        publishResult(command, false, msg)
+        notifyErr(msg)
+      end
+      return
+    end
     runTerminalSubcommand(command, { "login" }, tr("result.login_started"))
     return
   end

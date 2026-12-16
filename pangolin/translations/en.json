@@ -88,6 +88,7 @@
       "upstream_dns": "Upstream DNS servers",
       "upstream_dns_placeholder": "e.g. 1.1.1.1, 9.9.9.9"
     },
+    "companion_logged_out_body": "Authentication is managed by Pangolin Linux companion mode. Open Pangolin Linux to sign in, or run 'pangolin companion disable' for standalone CLI auth.",
     "connected": "Connected",
     "desktop_hint": "Managed by Pangolin Linux desktop client.",
     "disconnected": "Disconnected",
@@ -115,6 +116,7 @@
   },
   "result": {
     "busy": "Another Pangolin operation is already running.",
+    "companion_auth_managed": "Managed by Pangolin Linux companion mode. Open Pangolin Linux or run 'pangolin companion disable'.",
     "config_reset": "Reset organization overrides for {org}",
     "config_saved": "Saved {key}",
     "config_saved_reconnect": "Saved {key} (applies on next connect)",

@@ -126,4 +126,16 @@ Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "select_exit_node", "ac
 onActivate("act:desktop-client")
 Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "open_desktop_client", "act:desktop-client")
 
+-- 8. Companion mode logged-out offers Open Pangolin Desktop Client instead of CLI login (no duplicate).
+publish({ connected = false, loggedIn = false, companionMode = true, desktopClientInstalled = true })
+onQuery("")
+Mock.assertTrue(findById(Mock.launcherResults, "act:login") == nil, "CLI login hidden in companion mode when client installed")
+local desktopCount = 0
+for _, row in ipairs(Mock.launcherResults) do
+  if row.id == "act:desktop-client" then
+    desktopCount += 1
+  end
+end
+Mock.assertEq(desktopCount, 1, "companion mode shows exactly one Open Desktop Client row")
+
 print("PASS: test_launcher")
