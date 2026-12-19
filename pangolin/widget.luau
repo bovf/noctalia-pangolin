@@ -51,6 +51,11 @@ local function buildTooltipRows()
     { key = tr("tooltip.status"), value = statusText },
   }
 
+  local activeHostLabel = tostring(snapshot.activeHostLabel or "")
+  if type(snapshot.accountHosts) == "table" and #snapshot.accountHosts > 1 and activeHostLabel ~= "" then
+    table.insert(rows, { key = tr("tooltip.instance"), value = activeHostLabel })
+  end
+
   local orgId = tostring(snapshot.orgId or "")
   if orgId ~= "" then
     table.insert(rows, { key = tr("tooltip.organization"), value = orgId })

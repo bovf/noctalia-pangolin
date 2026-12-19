@@ -7,6 +7,7 @@ local COMMAND_KEY = "pangolin.cmd"
 local RESULT_KEY = "pangolin.result"
 
 local MAX_LABEL_CHIPS = 4
+local MAX_ACCOUNT_PILLS = 4
 
 local snapshot = noctalia.state.get(STATE_KEY) or {
   installed = false,
@@ -18,6 +19,12 @@ local snapshot = noctalia.state.get(STATE_KEY) or {
   registered = false,
   terminated = false,
   loggedIn = false,
+  companionMode = false,
+  activeHost = "",
+  activeHostLabel = "",
+  accountHosts = {},
+  accountEmails = {},
+  accountCount = 0,
   version = "",
   agent = "",
   isDesktopAgent = false,
@@ -49,6 +56,7 @@ local snapshot = noctalia.state.get(STATE_KEY) or {
 local tab = "resources" -- "resources" | "sites" | "config"
 local configScope = "global" -- "global" | "org" | "" (invalidated; requires explicit selection)
 local configOrgId = ""
+local lastAccountContext = ""
 local configScopeNotice = false
 local filterText = ""
 local filterKey = 0
@@ -94,6 +102,15 @@ local function currentOrgId()
     return ""
   end
   return noctalia.string.trim(snapshot.orgId)
+end
+
+local function currentAccountContext()
+  local host = type(snapshot.activeHost) == "string" and noctalia.string.trim(snapshot.activeHost) or ""
+  local email = type(snapshot.userEmail) == "string" and noctalia.string.trim(snapshot.userEmail) or ""
+  if host == "" and email == "" then
+    return ""
+  end
+  return `{host}|{email}`
 end
 
 local function hasValidSelectedScope()
@@ -154,7 +171,7 @@ local function resetConfigDraftsFromSnapshot(force)
   local upstreamVal = cfgItem("up.upstream_dns").effective
   local matchVal = cfgItem("up.match_domains_dns").effective
 
-  local sig = `{activeOrg}|{cfgOrg}|{mtuVal}|{upstreamVal}|{matchVal}`
+  local sig = `{currentAccountContext()}|{activeOrg}|{cfgOrg}|{mtuVal}|{upstreamVal}|{matchVal}`
   if force or sig ~= lastConfigSig then
     lastConfigSig = sig
     mtuDraft = mtuVal
@@ -170,6 +187,28 @@ end
 
 local function reconcileConfigScope()
   local activeOrg = currentOrgId()
+  local acctCtx = currentAccountContext()
+  if acctCtx ~= "" then
+    if lastAccountContext ~= "" and lastAccountContext ~= acctCtx then
+      lastAccountContext = acctCtx
+      configScope = ""
+      configOrgId = ""
+      configScopeNotice = true
+      resetConfigDraftsFromSnapshot(true)
+      return
+    end
+    lastAccountContext = acctCtx
+  elseif lastAccountContext ~= "" then
+    lastAccountContext = ""
+    if configScope == "org" then
+      configScope = ""
+      configOrgId = ""
+      configScopeNotice = true
+      resetConfigDraftsFromSnapshot(true)
+      return
+    end
+  end
+
   if configScope == "org" then
     if activeOrg == "" or configOrgId == "" or configOrgId ~= activeOrg then
       configScope = ""
@@ -342,6 +381,69 @@ local function headerSection()
   return ui.row({ gap = 6, align = "center" }, rowChildren)
 end
 
+local function accountHostSwitcherRow(allowSingleSaved)
+  if snapshot.companionMode == true or snapshot.isDesktopAgent == true then
+    return nil
+  end
+  local hosts = snapshot.accountHosts
+  if type(hosts) ~= "table" then
+    return nil
+  end
+  local minHosts = allowSingleSaved and 1 or 2
+  if #hosts < minHosts then
+    return nil
+  end
+
+  local activeHost = type(snapshot.activeHost) == "string" and snapshot.activeHost or ""
+  local busy = snapshot.busy == true
+  local connected = snapshot.connected == true
+  local pills = {}
+  local limit = math.min(#hosts, MAX_ACCOUNT_PILLS)
+
+  for i = 1, limit do
+    local entry = hosts[i]
+    if type(entry) == "table" and type(entry.url) == "string" and entry.url ~= "" then
+      local hostUrl = entry.url
+      local hostLabel = (type(entry.label) == "string" and entry.label ~= "") and entry.label or hostUrl
+      local isActive = snapshot.loggedIn == true and activeHost ~= "" and hostUrl == activeHost
+      local tip = isActive
+        and tr("actions.account_active_hint")
+        or (connected
+          and tr("actions.switch_account_disconnect", { host = hostLabel })
+          or tr("actions.switch_account", { host = hostLabel }))
+      table.insert(pills, ui.button({
+        key = "acct-host-" .. hostUrl,
+        text = hostLabel,
+        variant = isActive and "primary" or "outline",
+        controlSize = "sm",
+        flexGrow = 1,
+        enabled = not busy and not isActive,
+        tooltip = tip,
+        onClick = function()
+          send("switch_account", { host = hostUrl })
+        end,
+      }))
+    end
+  end
+
+  if #hosts > MAX_ACCOUNT_PILLS then
+    table.insert(pills, ui.button({
+      key = "acct-host-more",
+      text = `+{#hosts - MAX_ACCOUNT_PILLS}`,
+      variant = "ghost",
+      controlSize = "sm",
+      enabled = not busy,
+      tooltip = tr("actions.switch_account_picker"),
+      onClick = "onSelectAccount",
+    }))
+  end
+
+  if #pills == 0 then
+    return nil
+  end
+  return ui.row({ key = "account-switcher-row", gap = 4, align = "center" }, pills)
+end
+
 local function connectionCard()
   if not snapshot.installed then
     return ui.column({
@@ -398,6 +500,10 @@ local function connectionCard()
         }))
       end
     else
+      local savedRow = accountHostSwitcherRow(true)
+      if savedRow ~= nil then
+        table.insert(cardItems, savedRow)
+      end
       table.insert(cardItems, ui.row({ gap = 6 }, {
         ui.button({
           text = tr("actions.login"),
@@ -421,7 +527,12 @@ local function connectionCard()
 
   local titleText = snapshot.orgId ~= "" and snapshot.orgId or tr("title")
   local subtitleText = snapshot.userEmail
-  if subtitleText == "" then
+  local hostLabel = type(snapshot.activeHostLabel) == "string" and snapshot.activeHostLabel or ""
+  if subtitleText ~= "" and hostLabel ~= "" then
+    subtitleText = `{subtitleText} · {hostLabel}`
+  elseif subtitleText == "" and hostLabel ~= "" then
+    subtitleText = hostLabel
+  elseif subtitleText == "" then
     if snapshot.loading then
       subtitleText = tr("panel.loading")
     elseif snapshot.connected then
@@ -455,6 +566,11 @@ local function connectionCard()
   local cardChildren = {
     ui.row({ gap = 8, align = "center" }, topChildren),
   }
+
+  local switcherRow = accountHostSwitcherRow(false)
+  if switcherRow ~= nil then
+    table.insert(cardChildren, switcherRow)
+  end
 
   local metaChildren = {}
   if snapshot.ipv4 ~= "" then
@@ -1026,7 +1142,32 @@ local function configTabBody()
     }))
   end
 
+  local accountManageDisabled = busy or snapshot.companionMode == true or snapshot.isDesktopAgent == true
+  local accountSwitchActions = {
+    ui.button({
+      key = "btn-select-account",
+      text = tr("actions.switch_account_picker"),
+      glyph = "world",
+      variant = "outline",
+      controlSize = "sm",
+      flexGrow = 1,
+      enabled = not accountManageDisabled,
+      onClick = "onSelectAccount",
+    }),
+    ui.button({
+      key = "btn-add-account",
+      text = tr("actions.add_account"),
+      glyph = "user-plus",
+      variant = "outline",
+      controlSize = "sm",
+      flexGrow = 1,
+      enabled = not accountManageDisabled,
+      onClick = "onLogin",
+    }),
+  }
+
   table.insert(scopeCardChildren, ui.row({ gap = 6, align = "center" }, accountActions))
+  table.insert(scopeCardChildren, ui.row({ gap = 6, align = "center" }, accountSwitchActions))
 
   if cfg.hasOrgOverrides and hasOrg then
     table.insert(scopeCardChildren, ui.button({
@@ -1389,6 +1530,10 @@ function onScopeOrg()
     syncConfigDrafts()
     render()
   end
+end
+
+function onSelectAccount()
+  send("select_account")
 end
 
 function onSelectOrg()

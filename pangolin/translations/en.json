@@ -1,5 +1,7 @@
 {
   "actions": {
+    "account_active_hint": "Active Pangolin instance",
+    "add_account": "Add Account",
     "copy_host": "Copy hostname",
     "copy_ip": "Copy tunnel IP",
     "dashboard": "Dashboard",
@@ -13,6 +15,9 @@
     "save": "Save",
     "settings": "Settings",
     "ssh": "SSH",
+    "switch_account": "Switch to {host}",
+    "switch_account_disconnect": "Disconnect and switch to {host}",
+    "switch_account_picker": "Switch Account",
     "switch_org": "Switch Org"
   },
   "launcher": {
@@ -34,12 +39,17 @@
       "refresh_sub": "Poll tunnel, session, and resource aliases",
       "reset_dns": "Reset DNS",
       "reset_dns_sub": "Clear stale Pangolin DNS overrides",
+      "select_account": "Switch account",
+      "select_account_sub": "Run pangolin select account in a terminal",
       "select_exit": "Select exit node",
       "select_exit_sub": "Run pangolin select exit-node in a terminal",
       "select_org": "Switch organization",
       "select_org_sub": "Run pangolin select org in a terminal",
       "ssh_mode": "SSH into resource",
-      "ssh_mode_sub": "Type /pg ssh <query> to open terminal SSH"
+      "ssh_mode_sub": "Type /pg ssh <query> to open terminal SSH",
+      "switch_account_disconnect_sub": "Disconnect active tunnel and switch Pangolin instance",
+      "switch_account_host": "Switch to {host}",
+      "switch_account_sub": "Switch active Pangolin instance"
     },
     "alias_copy": "Copy hostname",
     "alias_open": "Open https://{host}",
@@ -78,7 +88,7 @@
       "scope_global": "Global",
       "scope_label": "Write scope",
       "scope_org": "This org",
-      "scope_reselect": "Organization changed. Select a write scope before saving.",
+      "scope_reselect": "Account or organization changed. Select a write scope before saving.",
       "source_global": "Global",
       "source_org": "Org",
       "source_server": "Server",
@@ -115,6 +125,9 @@
     "version_label": "Client"
   },
   "result": {
+    "account_already_active": "{host} is already the active account.",
+    "account_switched": "Switched to {host}",
+    "account_switched_disconnected": "Disconnected and switched to {host}",
     "busy": "Another Pangolin operation is already running.",
     "companion_auth_managed": "Managed by Pangolin Linux companion mode. Open Pangolin Linux or run 'pangolin companion disable'.",
     "config_reset": "Reset organization overrides for {org}",
@@ -130,6 +143,8 @@
     "elevation_missing": "Elevation helper '{helper}' was not found on PATH.",
     "failed": "Action failed: {error}",
     "https_opened": "Opening https://{host}",
+    "invalid_account": "Invalid account name.",
+    "invalid_account_host": "Invalid Pangolin instance URL.",
     "invalid_config_key": "Unsupported Pangolin config key.",
     "invalid_config_org": "No valid organization ID was provided for this organization-scoped change.",
     "invalid_config_scope": "Invalid configuration write scope.",
@@ -143,6 +158,7 @@
     "privileged_bin_missing": "Privileged tunnel actions require a system-installed pangolin binary (for example /usr/bin/pangolin or /run/current-system/sw/bin/pangolin).",
     "privileged_bin_untrusted": "Refused to elevate {path}: privileged actions require a root-owned, non-writable executable.",
     "reset_dns": "DNS overrides cleared",
+    "select_account_started": "Opening account selector in terminal...",
     "select_exit_started": "Opening exit node selector in terminal...",
     "select_org_started": "Opening organization selector in terminal...",
     "ssh_started": "Opening SSH to {target}...",
@@ -198,6 +214,7 @@
     "agent_desktop": "Desktop Client",
     "connected": "Connected",
     "disconnected": "Disconnected",
+    "instance": "Instance",
     "loading": "Loading...",
     "logged_out": "Not signed in",
     "missing": "CLI not found",

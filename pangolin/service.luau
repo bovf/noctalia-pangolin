@@ -8,6 +8,7 @@ local RESULT_KEY = "pangolin.result"
 
 local MAX_PEERS = 200
 local MAX_ALIASES = 500
+local MAX_ACCOUNTS = 32
 local STUCK_SEC = 25
 local PROBE_TIMEOUT_MS = 15000
 local ACTION_TIMEOUT_MS = 60000
@@ -103,6 +104,11 @@ local snapshot = {
   terminated = false,
   loggedIn = false,
   companionMode = false,
+  activeHost = "",
+  activeHostLabel = "",
+  accountHosts = {},
+  accountEmails = {},
+  accountCount = 0,
   version = "",
   agent = "",
   isDesktopAgent = false,
@@ -233,6 +239,38 @@ local function isValidHttpUrl(url)
     return false
   end
   return url:match("^https?://.+") ~= nil
+end
+
+local function normalizeHttpUrl(raw)
+  local url = trim(raw)
+  if not isValidHttpUrl(url) then
+    return ""
+  end
+  url = url:gsub("/+$", "")
+  if not isValidHttpUrl(url) then
+    return ""
+  end
+  return url
+end
+
+local function extractHostLabel(url)
+  local normalized = normalizeHttpUrl(url)
+  if normalized == "" then
+    return ""
+  end
+  local rest = normalized:gsub("^https?://", "")
+  local hostPort = rest:match("^([^/?#]+)") or rest
+  return hostPort
+end
+
+local function isValidAccountName(account)
+  if type(account) ~= "string" or #account == 0 or #account > 256 then
+    return false
+  end
+  if account:sub(1, 1) == "-" or account:find("[%c%s]") ~= nil then
+    return false
+  end
+  return true
 end
 
 local function isSafeEnvValue(value)
@@ -635,6 +673,62 @@ local function parseAliases(stdout)
   return aliases
 end
 
+local function parseCompletionCandidates(stdout, validateFn)
+  local items = {}
+  local seen = {}
+  for line in (tostring(stdout or "") .. "\n"):gmatch("(.-)\n") do
+    local cleaned = line:gsub("\r$", "")
+    if cleaned ~= "" and cleaned:match("^:%d+$") == nil then
+      local tabPos = cleaned:find("\t", 1, true)
+      local value = trim(tabPos and cleaned:sub(1, tabPos - 1) or cleaned)
+      if value ~= "" and #items < MAX_ACCOUNTS then
+        local normalized = validateFn(value)
+        if normalized ~= nil and normalized ~= "" then
+          local key = string.lower(normalized)
+          if not seen[key] then
+            seen[key] = true
+            table.insert(items, normalized)
+          end
+        end
+      end
+    end
+  end
+  return items
+end
+
+local function parseAccountHosts(stdout)
+  local urls = parseCompletionCandidates(stdout, function(raw)
+    local u = normalizeHttpUrl(raw)
+    return u ~= "" and u or nil
+  end)
+  local hosts = {}
+  for _, url in ipairs(urls) do
+    table.insert(hosts, {
+      url = url,
+      label = extractHostLabel(url),
+    })
+  end
+  table.sort(hosts, function(a, b)
+    local la = string.lower(a.label)
+    local lb = string.lower(b.label)
+    if la ~= lb then
+      return la < lb
+    end
+    return string.lower(a.url) < string.lower(b.url)
+  end)
+  return hosts
+end
+
+local function parseAccountEmails(stdout)
+  local emails = parseCompletionCandidates(stdout, function(raw)
+    return isValidAccountName(raw) and raw or nil
+  end)
+  table.sort(emails, function(a, b)
+    return string.lower(a) < string.lower(b)
+  end)
+  return emails
+end
+
 local function resolveDashboardUrl(authUrl)
   local configured = trim(noctalia.getConfig("dashboard_url"))
   if configured ~= "" then
@@ -709,6 +803,8 @@ local function buildSignature()
     asString(snapshot.connected),
     asString(snapshot.loggedIn),
     asString(snapshot.companionMode),
+    snapshot.activeHost,
+    tostring(snapshot.accountCount),
     snapshot.orgId,
     snapshot.userEmail,
     snapshot.agent,
@@ -719,6 +815,12 @@ local function buildSignature()
     tostring(snapshot.aliasCount),
     snapshot.error,
   }
+  for _, h in ipairs(snapshot.accountHosts) do
+    table.insert(parts, `acct:{h.url}`)
+  end
+  for _, e in ipairs(snapshot.accountEmails) do
+    table.insert(parts, `email:{e}`)
+  end
   for _, p in ipairs(snapshot.peers) do
     table.insert(parts, `{p.id}:{asString(p.connected)}:{p.endpoint}:{asString(p.isRelay)}:{tostring(p.rtt)}`)
   end
@@ -796,9 +898,18 @@ local function applyBag(bag, errors)
     nextPeerCount = st.peerCount or 0
   end
 
-  local orgChanged = nextOrg ~= snapshot.orgId
-  local nextAliases = (not auth.loggedIn or orgChanged) and {} or snapshot.aliases
-  local nextClientConfig = (not auth.loggedIn or orgChanged) and emptyClientConfig() or snapshot.clientConfig
+  local nextActiveHost = normalizeHttpUrl(auth.dashboardUrl or "")
+  local nextActiveHostLabel = extractHostLabel(nextActiveHost)
+  local nextUserEmail = auth.userEmail or ""
+  local nextAccountHosts = bag.accountHostsLoaded and (bag.accountHosts or {}) or snapshot.accountHosts
+  local nextAccountEmails = bag.accountEmailsLoaded and (bag.accountEmails or {}) or snapshot.accountEmails
+  local nextAccountCount = math.max(#nextAccountHosts, #nextAccountEmails)
+
+  local accountChanged = nextOrg ~= snapshot.orgId
+    or nextActiveHost ~= snapshot.activeHost
+    or nextUserEmail ~= snapshot.userEmail
+  local nextAliases = (not auth.loggedIn or accountChanged) and {} or snapshot.aliases
+  local nextClientConfig = (not auth.loggedIn or accountChanged) and emptyClientConfig() or snapshot.clientConfig
   if auth.loggedIn then
     if bag.aliasesLoaded then
       nextAliases = bag.aliases or {}
@@ -826,12 +937,17 @@ local function applyBag(bag, errors)
   snapshot.terminated = nextTerminated
   snapshot.loggedIn = auth.loggedIn == true
   snapshot.companionMode = (auth.companionMode == true) or (bag.companionMode == true)
+  snapshot.activeHost = nextActiveHost
+  snapshot.activeHostLabel = nextActiveHostLabel
+  snapshot.accountHosts = nextAccountHosts
+  snapshot.accountEmails = nextAccountEmails
+  snapshot.accountCount = nextAccountCount
   snapshot.version = nextVersion
   snapshot.agent = nextAgent
   snapshot.isDesktopAgent = nextIsDesktop
   snapshot.orgId = nextOrg
-  snapshot.userEmail = auth.userEmail or ""
-  lastAuthDashboardUrl = auth.dashboardUrl or ""
+  snapshot.userEmail = nextUserEmail
+  lastAuthDashboardUrl = nextActiveHost
   snapshot.dashboardUrl = resolveDashboardUrl(lastAuthDashboardUrl)
   snapshot.ipv4 = nextIpv4
   snapshot.ipv4Addresses = nextIpv4List
@@ -890,6 +1006,11 @@ refreshAll = function()
     snapshot.terminated = false
     snapshot.loggedIn = false
     snapshot.companionMode = false
+    snapshot.activeHost = ""
+    snapshot.activeHostLabel = ""
+    snapshot.accountHosts = {}
+    snapshot.accountEmails = {}
+    snapshot.accountCount = 0
     snapshot.version = ""
     snapshot.agent = ""
     snapshot.isDesktopAgent = false
@@ -924,13 +1045,17 @@ refreshAll = function()
   noctalia.setUpdateInterval(1000)
 
   local fetchAuthedProbes = (not authChecked) or snapshot.loggedIn
-  local pending = fetchAuthedProbes and 4 or 2
+  local pending = fetchAuthedProbes and 6 or 4
   local bag = {
     status = nil,
     statusDisconnected = false,
     statusParseError = false,
     companionMode = false,
     auth = nil,
+    accountHosts = nil,
+    accountHostsLoaded = false,
+    accountEmails = nil,
+    accountEmailsLoaded = false,
     aliases = nil,
     aliasesLoaded = false,
     clientConfig = nil,
@@ -1098,10 +1223,48 @@ refreshAll = function()
     stepDone()
   end
 
+  local function probeAccountHosts(onDone)
+    local launched = noctalia.runAsync({ bin, "__complete", "select", "account", "--host", "" }, function(result)
+      if generation ~= refreshGeneration then
+        return
+      end
+      pcall(function()
+        if result and result.exitCode == 0 then
+          bag.accountHosts = parseAccountHosts(result.stdout or "")
+          bag.accountHostsLoaded = true
+        end
+      end)
+      onDone()
+    end, PROBE_TIMEOUT_MS)
+    if not launched then
+      onDone()
+    end
+  end
+
+  local function probeAccountEmails(onDone)
+    local launched = noctalia.runAsync({ bin, "__complete", "select", "account", "--account", "" }, function(result)
+      if generation ~= refreshGeneration then
+        return
+      end
+      pcall(function()
+        if result and result.exitCode == 0 then
+          bag.accountEmails = parseAccountEmails(result.stdout or "")
+          bag.accountEmailsLoaded = true
+        end
+      end)
+      onDone()
+    end, PROBE_TIMEOUT_MS)
+    if not launched then
+      onDone()
+    end
+  end
+
   if fetchAuthedProbes then
     probeAliases(stepDone)
     probeEffectiveConfig(stepDone)
   end
+  probeAccountHosts(stepDone)
+  probeAccountEmails(stepDone)
 end
 
 local function finishAction(command, ok, message)
@@ -1459,7 +1622,14 @@ local function pollDownVerify()
     if isStatusDisconnected(stRes) then
       downVerify = nil
       noctalia.setUpdateInterval(refreshIntervalMs())
-      finishAction(dv.command, true, dv.okMsg)
+      if type(dv.onSuccess) == "function" then
+        local okNext, errNext = pcall(dv.onSuccess)
+        if not okNext then
+          finishAction(dv.command, false, tr("result.failed", { error = tostring(errNext) }))
+        end
+      else
+        finishAction(dv.command, true, dv.okMsg)
+      end
       return
     end
     if dv.attempts >= DOWN_VERIFY_MAX_ATTEMPTS then
@@ -1477,7 +1647,7 @@ local function pollDownVerify()
   end
 end
 
-local function runPrivilegedAction(command, subArgs, okMsg, failPrefix, verifyDownOnTtyErr)
+local function runPrivilegedAction(command, subArgs, okMsg, failPrefix, verifyDownOnTtyErr, onSuccess)
   if actionBusy then
     publishResult(command, false, tr("result.busy"))
     return
@@ -1501,7 +1671,14 @@ local function runPrivilegedAction(command, subArgs, okMsg, failPrefix, verifyDo
     local launched = noctalia.runAsync(argv, function(result)
       local ok = result ~= nil and result.exitCode == 0
       if ok then
-        finishAction(command, true, okMsg)
+        if type(onSuccess) == "function" then
+          local okNext, errNext = pcall(onSuccess)
+          if not okNext then
+            finishAction(command, false, tr("result.failed", { error = tostring(errNext) }))
+          end
+        else
+          finishAction(command, true, okMsg)
+        end
         return
       end
       local detail = trim(result and (result.stderr ~= "" and result.stderr or result.stdout) or failPrefix)
@@ -1519,6 +1696,7 @@ local function runPrivilegedAction(command, subArgs, okMsg, failPrefix, verifyDo
           detail = detail,
           attempts = 0,
           inFlight = false,
+          onSuccess = onSuccess,
         }
         pollDownVerify()
         return
@@ -1814,6 +1992,113 @@ local function executeAction(command)
       tr("result.config_reset", { org = requestedOrgId }),
       "config reset failed"
     )
+    return
+  end
+
+  if action == "select_account" then
+    if snapshot.companionMode or snapshot.isDesktopAgent then
+      local msg = tr("result.companion_auth_managed")
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
+    runTerminalSubcommand(command, { "select", "account" }, tr("result.select_account_started"))
+    return
+  end
+
+  if action == "switch_account" then
+    if actionBusy then
+      publishResult(command, false, tr("result.busy"))
+      return
+    end
+    if snapshot.companionMode or snapshot.isDesktopAgent then
+      local msg = tr("result.companion_auth_managed")
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
+    local targetHost = normalizeHttpUrl(command.host)
+    if targetHost == "" then
+      local msg = tr("result.invalid_account_host")
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
+    local targetAccount = trim(command.account)
+    if targetAccount ~= "" and not isValidAccountName(targetAccount) then
+      local msg = tr("result.invalid_account")
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
+    local bin = pangolinBin()
+    if not isBinAvailable(bin) then
+      local msg = tr("result.missing")
+      publishResult(command, false, msg)
+      notifyErr(msg)
+      return
+    end
+    local hostLabel = extractHostLabel(targetHost)
+    if snapshot.loggedIn
+      and targetHost == snapshot.activeHost
+      and (targetAccount == "" or targetAccount == snapshot.userEmail)
+    then
+      publishResult(command, true, tr("result.account_already_active", { host = hostLabel }))
+      return
+    end
+
+    local wasConnected = snapshot.connected == true
+    local function performSwitch()
+      if wasConnected then
+        prevConnected = false
+      end
+      local switchArgs = { bin, "select", "account", "--host", targetHost }
+      if targetAccount ~= "" then
+        table.insert(switchArgs, "--account")
+        table.insert(switchArgs, targetAccount)
+      end
+      local launched = noctalia.runAsync(switchArgs, function(result)
+        if result ~= nil and result.exitCode == 0 then
+          local okMsg = wasConnected
+            and tr("result.account_switched_disconnected", { host = hostLabel })
+            or tr("result.account_switched", { host = hostLabel })
+          finishAction(command, true, okMsg)
+          return
+        end
+        local detail = trim(result and (result.stderr ~= "" and result.stderr or result.stdout) or "account switch failed")
+        if detail == "" then
+          detail = "account switch failed"
+        end
+        -- Multiple logged-in emails on the same host cause pangolin select account to
+        -- launch an interactive TUI picker that errors on /dev/tty when run headlessly.
+        -- Fall back cleanly to opening the picker in the user's terminal.
+        if isTtyOutputError(detail) then
+          actionBusy = false
+          publishSnapshot()
+          refreshAll()
+          local termArgs = { "select", "account", "--host", targetHost }
+          if targetAccount ~= "" then
+            table.insert(termArgs, "--account")
+            table.insert(termArgs, targetAccount)
+          end
+          runTerminalSubcommand(command, termArgs, tr("result.select_account_started"))
+          return
+        end
+        finishAction(command, false, tr("result.failed", { error = detail }))
+      end, PROBE_TIMEOUT_MS)
+      if not launched then
+        finishAction(command, false, tr("result.failed", { error = "account switch failed" }))
+      end
+    end
+
+    if snapshot.connected then
+      runPrivilegedAction(command, { "down" }, tr("result.down"), "down failed", true, performSwitch)
+      return
+    end
+
+    actionBusy = true
+    publishSnapshot()
+    performSwitch()
     return
   end
 

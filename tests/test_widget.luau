@@ -102,4 +102,16 @@ local cmd = noctalia.state.get("pangolin.cmd")
 Mock.assertEq(cmd.action, "refresh", "right click dispatches refresh")
 Mock.assertEq(#Mock.notifications, 1, "right click notifies refresh")
 
+-- 7. Multi-instance tooltip shows active instance row when >1 host is logged in.
+publish({
+  activeHostLabel = "pangolin.owner-a.example",
+  accountHosts = {
+    { url = "https://pangolin.owner-a.example", label = "pangolin.owner-a.example" },
+    { url = "https://pangolin.owner-b.example", label = "pangolin.owner-b.example" },
+  },
+})
+Mock.assertEq(#Mock.barTooltip, 6, "6 tooltip rows when >1 instance is logged in")
+Mock.assertEq(Mock.barTooltip[2].key, "tooltip.instance", "instance row key in tooltip")
+Mock.assertEq(Mock.barTooltip[2].value, "pangolin.owner-a.example", "instance row value in tooltip")
+
 print("PASS: test_widget")

@@ -320,11 +320,15 @@ class PublishCommunityTests(unittest.TestCase):
                 )
             self.assertIn("not greater than upstream version", str(ctx.exception))
 
-            # 3. Bump version to 1.0.1 and verify existing open PR is updated (not duplicated)
+            # 3. Bump patch version and verify existing open PR is updated (not duplicated)
             #    and upstream fr.json is preserved in the fork commit!
             manifest = src / "pangolin" / "plugin.toml"
+            manifest_text = manifest.read_text(encoding="utf-8")
+            cur_ver = pub.validate_local_plugin(src / "pangolin").version
+            maj, min_v, pat = pub.parse_semver(cur_ver)
+            bumped_ver = f"{maj}.{min_v}.{pat + 1}"
             manifest.write_text(
-                manifest.read_text(encoding="utf-8").replace('version = "1.0.0"', 'version = "1.0.1"', 1),
+                manifest_text.replace(f'version = "{cur_ver}"', f'version = "{bumped_ver}"', 1),
                 encoding="utf-8",
             )
 
@@ -336,7 +340,7 @@ class PublishCommunityTests(unittest.TestCase):
                     return [
                         {
                             "number": 77,
-                            "title": "chore(pangolin): update bovf/pangolin to v1.0.0",
+                            "title": f"chore(pangolin): update bovf/pangolin to v{cur_ver}",
                             "body": "user edited body with screenshots",
                             "html_url": "https://github.com/noctalia-dev/community-plugins/pull/77",
                             "draft": True,
@@ -371,7 +375,7 @@ class PublishCommunityTests(unittest.TestCase):
             # Verify PATCH did not overwrite human-edited PR body by default.
             patch_calls = [c for c in api_calls if c[0] == "PATCH"]
             self.assertEqual(len(patch_calls), 1)
-            self.assertEqual(patch_calls[0][2], {"title": "chore(pangolin): update bovf/pangolin to v1.0.1"})
+            self.assertEqual(patch_calls[0][2], {"title": f"chore(pangolin): update bovf/pangolin to v{bumped_ver}"})
 
             # Verify fr.json still exists in sync/pangolin tree on fork.
             tree_files = _git(["ls-tree", "-r", "--name-only", "sync/pangolin"], cwd=fork_bare).splitlines()

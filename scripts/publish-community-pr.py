@@ -459,7 +459,7 @@ def render_pr_body(
         )
 
     dep_lines = [
-        "- `pangolin`: invoked via `noctalia.runAsync` with argv arrays (no shell interpolation) to read status and config (`status --json`, `auth status`, `list aliases -L`, `config effective --json`) and run tunnel/config actions (`up --silent`, `down`, `reset-dns`, `config set`, `config reset`), plus interactive terminal helpers (`login`, `ssh`, `select org`, `select exit-node`).",
+        "- `pangolin`: invoked via `noctalia.runAsync` with argv arrays (no shell interpolation) to read status, config, and logged-in account hosts (`status --json`, `auth status`, `list aliases -L`, `config effective --json`, `__complete select account`) and run tunnel/config/account actions (`up --silent`, `down`, `reset-dns`, `config set`, `config reset`, `select account --host`), plus interactive terminal helpers (`login`, `ssh`, `select account`, `select org`, `select exit-node`).",
         "- `xdg-open`: opens HTTPS alias URLs and the configured Pangolin dashboard URL.",
         "- Optional privilege helper (`pkexec` default or `sudo`, configurable via `elevation` setting) plus system `stat`, `readlink`, and `env`: used only for privileged tunnel control actions (`up`, `down`, `reset-dns`) to verify the full root-owned directory/symlink chain of the system `pangolin` binary and run `pkexec` with a fixed system `PATH`.",
         "- Optional desktop client (`pangolin-client`): launched only when the user explicitly clicks **Open Client** in the panel connection card or launcher.",

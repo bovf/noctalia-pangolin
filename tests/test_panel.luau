@@ -281,6 +281,103 @@ Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "select_org", "select_o
 onSelectExitNode()
 Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "select_exit_node", "select_exit_node dispatched")
 
+onSelectAccount()
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "select_account", "select_account dispatched")
+
+-- 5b. Multi-account host pills + same-org account switch invalidates configScope and drafts.
+local sharedCfg = {
+  loaded = true,
+  orgId = "shared-org",
+  serverSettings = "fetched",
+  hasOrgOverrides = false,
+  items = secondCfg.items,
+}
+publish({
+  isDesktopAgent = false,
+  companionMode = false,
+  activeHost = "https://pangolin.owner-a.example",
+  activeHostLabel = "pangolin.owner-a.example",
+  userEmail = "alex@owner-a.example",
+  orgId = "shared-org",
+  clientConfig = sharedCfg,
+  accountHosts = {
+    { url = "https://pangolin.owner-a.example", label = "pangolin.owner-a.example" },
+  },
+})
+local switcherRows = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.props.key == "account-switcher-row"
+end)
+Mock.assertEq(#switcherRows, 0, "single logged-in instance hides host switcher pills")
+
+publish({
+  isDesktopAgent = false,
+  companionMode = false,
+  activeHost = "https://pangolin.owner-a.example",
+  activeHostLabel = "pangolin.owner-a.example",
+  userEmail = "alex@owner-a.example",
+  orgId = "shared-org",
+  clientConfig = sharedCfg,
+  accountHosts = {
+    { url = "https://pangolin.owner-a.example", label = "pangolin.owner-a.example" },
+    { url = "https://pangolin.owner-b.example", label = "pangolin.owner-b.example" },
+  },
+})
+local pillA = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.key == "acct-host-https://pangolin.owner-a.example"
+end)
+local pillB = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.key == "acct-host-https://pangolin.owner-b.example"
+end)
+Mock.assertEq(#pillA, 1, "active host pill rendered")
+Mock.assertEq(pillA[1].props.enabled, false, "active host pill disabled")
+Mock.assertEq(#pillB, 1, "inactive host pill rendered")
+Mock.assertEq(pillB[1].props.enabled, true, "inactive host pill clickable")
+pillB[1].props.onClick()
+cmd = noctalia.state.get("pangolin.cmd")
+Mock.assertEq(cmd.action, "switch_account", "clicking inactive host pill dispatches switch_account")
+Mock.assertEq(cmd.host, "https://pangolin.owner-b.example", "switch_account passes target host URL")
+
+-- Switching to owner-b with the SAME orgId ("shared-org") invalidates configScope and wipes drafts.
+onScopeOrg()
+onMtuChange("1466")
+noctalia.state.set("pangolin.cmd", { action = "sentinel-acct" })
+publish({
+  isDesktopAgent = false,
+  companionMode = false,
+  activeHost = "https://pangolin.owner-b.example",
+  activeHostLabel = "pangolin.owner-b.example",
+  userEmail = "alex@owner-b.example",
+  orgId = "shared-org",
+  clientConfig = sharedCfg,
+  accountHosts = {
+    { url = "https://pangolin.owner-a.example", label = "pangolin.owner-a.example" },
+    { url = "https://pangolin.owner-b.example", label = "pangolin.owner-b.example" },
+  },
+})
+onSaveMtu("1466")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "sentinel-acct", "account switch with same orgId blocks save until scope re-selected")
+local acctReselectNotice = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "label" and n.props.key == "scope-reselect-notice"
+end)
+Mock.assertEq(#acctReselectNotice, 1, "same-org account switch shows scope reselect notice")
+local mtuInputsAfterAcctSwitch = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "input" and type(n.props.key) == "string" and n.props.key:sub(1, 11) == "cfg-up.mtu-"
+end)
+Mock.assertEq(#mtuInputsAfterAcctSwitch, 1, "MTU input rendered after same-org account switch")
+Mock.assertEq(mtuInputsAfterAcctSwitch[1].props.value, "1380", "same-org account switch wipes unsaved MTU draft")
+
+-- Config tab includes Switch Account and Add Account buttons.
+local switchAcctBtn = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.key == "btn-select-account"
+end)
+local addAcctBtn = Mock.findNodes(Mock.panelRenderTree, function(n)
+  return n.type == "button" and n.props.key == "btn-add-account"
+end)
+Mock.assertEq(#switchAcctBtn, 1, "Config tab shows Switch Account button")
+Mock.assertEq(switchAcctBtn[1].props.enabled, true, "Switch Account button enabled in standalone mode")
+Mock.assertEq(#addAcctBtn, 1, "Config tab shows Add Account button")
+Mock.assertEq(addAcctBtn[1].props.enabled, true, "Add Account button enabled in standalone mode")
+
 -- 6. Feedback bar, Settings, Close, Logged-out & Missing CLI states.
 noctalia.state.set("pangolin.result", { requestId = "panel-99", ok = true, message = "Saved up.mtu" })
 Mock.assertTrue(hasLabelText(Mock.panelRenderTree, "Saved up.mtu"), "feedback bar displays result")

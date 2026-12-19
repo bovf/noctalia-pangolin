@@ -138,4 +138,29 @@ for _, row in ipairs(Mock.launcherResults) do
 end
 Mock.assertEq(desktopCount, 1, "companion mode shows exactly one Open Desktop Client row")
 
+-- 9. Multi-instance quick switch rows in launcher.
+publish({
+  connected = true,
+  loggedIn = true,
+  companionMode = false,
+  isDesktopAgent = false,
+  activeHost = "https://pangolin.owner-a.example",
+  activeHostLabel = "pangolin.owner-a.example",
+  accountHosts = {
+    { url = "https://pangolin.owner-a.example", label = "pangolin.owner-a.example" },
+    { url = "https://pangolin.owner-b.example", label = "pangolin.owner-b.example" },
+  },
+})
+onQuery("")
+Mock.assertTrue(findById(Mock.launcherResults, "acct:https://pangolin.owner-b.example") ~= nil, "inactive instance switch shown in launcher")
+Mock.assertTrue(findById(Mock.launcherResults, "acct:https://pangolin.owner-a.example") == nil, "active instance omitted from switch rows")
+Mock.assertTrue(findById(Mock.launcherResults, "act:select-account") ~= nil, "select-account action shown in launcher")
+
+onActivate("acct:https://pangolin.owner-b.example")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "switch_account", "acct activation dispatches switch_account")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").host, "https://pangolin.owner-b.example", "acct activation passes host URL")
+
+onActivate("act:select-account")
+Mock.assertEq(noctalia.state.get("pangolin.cmd").action, "select_account", "act:select-account dispatches select_account")
+
 print("PASS: test_launcher")

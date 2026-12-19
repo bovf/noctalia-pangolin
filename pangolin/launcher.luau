@@ -147,7 +147,38 @@ local function quickActions()
     })
   end
 
+  if not snapshot.companionMode and not snapshot.isDesktopAgent then
+    local hosts = snapshot.accountHosts
+    if type(hosts) == "table" and #hosts > 1 then
+      local activeHost = type(snapshot.activeHost) == "string" and snapshot.activeHost or ""
+      local sub = snapshot.connected
+        and tr("launcher.actions.switch_account_disconnect_sub")
+        or tr("launcher.actions.switch_account_sub")
+      for _, entry in ipairs(hosts) do
+        if type(entry) == "table" and type(entry.url) == "string" and entry.url ~= "" and entry.url ~= activeHost then
+          local label = (type(entry.label) == "string" and entry.label ~= "") and entry.label or entry.url
+          table.insert(rows, {
+            id = "acct:" .. entry.url,
+            title = tr("launcher.actions.switch_account_host", { host = label }),
+            subtitle = sub,
+            glyph = "world",
+            keywords = "account instance switch host " .. label,
+          })
+        end
+      end
+    end
+  end
+
   if snapshot.loggedIn then
+    if not snapshot.companionMode and not snapshot.isDesktopAgent then
+      table.insert(rows, {
+        id = "act:select-account",
+        title = tr("launcher.actions.select_account"),
+        subtitle = tr("launcher.actions.select_account_sub"),
+        glyph = "user-plus",
+        keywords = "account instance switch select",
+      })
+    end
     table.insert(rows, {
       id = "act:select-org",
       title = tr("launcher.actions.select_org"),
@@ -491,6 +522,10 @@ function onActivate(id)
     send("login")
     return
   end
+  if id == "act:select-account" then
+    send("select_account")
+    return
+  end
   if id == "act:select-org" then
     send("select_org")
     return
@@ -501,6 +536,14 @@ function onActivate(id)
   end
   if id == "act:desktop-client" then
     send("open_desktop_client")
+    return
+  end
+
+  if id:sub(1, 5) == "acct:" then
+    local hostUrl = id:sub(6)
+    if hostUrl ~= "" then
+      send("switch_account", { host = hostUrl })
+    end
     return
   end
 

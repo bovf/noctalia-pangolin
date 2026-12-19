@@ -14,7 +14,7 @@
       packages = forAllSystems (pkgs: {
         default = pkgs.stdenvNoCC.mkDerivation {
           pname = "noctalia-pangolin";
-          version = "1.0.0";
+          version = "1.1.0";
           src = ./pangolin;
           dontBuild = true;
           installPhase = ''

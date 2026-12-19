@@ -2,7 +2,7 @@
 
 id = "bovf/pangolin"
 name = "Pangolin"
-version = "1.0.0"
+version = "1.1.0"
 plugin_api = 43
 author = "bovf"
 license = "MIT"

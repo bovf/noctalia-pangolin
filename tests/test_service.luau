@@ -100,6 +100,26 @@ local LIVE_CONFIG_JSON = [[{
   ]
 }]]
 
+local LIVE_HOSTS_COMPLETE = "https://pangolin.example.com/\nhttps://pangolin.other.example\tOther\n:4\n"
+local LIVE_EMAILS_COMPLETE = "user@example.com\nother@other.example\n:4\n"
+
+local mockHostsComplete = LIVE_HOSTS_COMPLETE
+local mockEmailsComplete = LIVE_EMAILS_COMPLETE
+
+local function handleComplete(argv, cb)
+  if argv[2] ~= "__complete" then
+    return false
+  end
+  if argv[5] == "--host" then
+    cb({ exitCode = 0, stdout = mockHostsComplete, stderr = "" })
+  elseif argv[5] == "--account" then
+    cb({ exitCode = 0, stdout = mockEmailsComplete, stderr = "" })
+  else
+    cb({ exitCode = 0, stdout = ":4\n", stderr = "" })
+  end
+  return true
+end
+
 local function argvKey(argv)
   Mock.assertEq(type(argv), "table", "runAsync must always receive an argv table")
   return table.concat(argv, " ")
@@ -116,9 +136,9 @@ local function flushInitialCalls(responder)
   end
 end
 
--- 1. Startup probes ran on script load; verify all 4 used argv tables and respond with live data.
-Mock.assertEq(#Mock.runAsyncCalls, 4, "initial poll launches 4 concurrent probes")
-flushInitialCalls(function(key)
+-- 1. Startup probes ran on script load; verify all 6 used argv tables and respond with live data.
+Mock.assertEq(#Mock.runAsyncCalls, 6, "initial poll launches 6 concurrent probes")
+flushInitialCalls(function(key, argv)
   if key == "pangolin status --json" then
     return { exitCode = 0, stdout = LIVE_STATUS_JSON, stderr = "" }
   elseif key == "pangolin auth status" then
@@ -127,11 +147,21 @@ flushInitialCalls(function(key)
     return { exitCode = 0, stdout = LIVE_ALIASES, stderr = "" }
   elseif key == "pangolin config effective --json" then
     return { exitCode = 0, stdout = LIVE_CONFIG_JSON, stderr = "" }
+  elseif argv[2] == "__complete" and argv[5] == "--host" then
+    return { exitCode = 0, stdout = LIVE_HOSTS_COMPLETE, stderr = "" }
+  elseif argv[2] == "__complete" and argv[5] == "--account" then
+    return { exitCode = 0, stdout = LIVE_EMAILS_COMPLETE, stderr = "" }
   end
   error("unexpected command: " .. key)
 end)
 
 local snap = noctalia.state.get("pangolin.snapshot")
+Mock.assertEq(snap.activeHost, "https://pangolin.example.com", "activeHost normalized")
+Mock.assertEq(snap.activeHostLabel, "pangolin.example.com", "activeHostLabel extracted")
+Mock.assertEq(#snap.accountHosts, 2, "two logged-in hosts parsed from __complete")
+Mock.assertEq(snap.accountHosts[1].url, "https://pangolin.example.com", "trailing slash trimmed and sorted 1")
+Mock.assertEq(snap.accountHosts[2].url, "https://pangolin.other.example", "tab description stripped and sorted 2")
+Mock.assertEq(snap.accountCount, 2, "accountCount reflects logged-in accounts")
 Mock.assertEq(snap.installed, true, "installed")
 Mock.assertEq(snap.desktopClientInstalled, true, "desktopClientInstalled")
 Mock.assertEq(snap.available, true, "available")
@@ -186,6 +216,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
   elseif key == "pangolin config effective --json" then
     cb({ exitCode = 0, stdout = LIVE_CONFIG_JSON, stderr = "" })
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -208,6 +240,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     cb({ exitCode = 1, stdout = "", stderr = "unauthorized" })
   elseif key == "pangolin config effective --json" then
     cb({ exitCode = 1, stdout = "", stderr = "no organization selected" })
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -219,7 +253,7 @@ Mock.assertEq(snap.clientConfig.loaded, false, "clientConfig cleared on logout")
 
 Mock.resetCalls()
 update()
-Mock.assertEq(#Mock.runAsyncCalls, 2, "logged-out poll skips aliases and config probes")
+Mock.assertEq(#Mock.runAsyncCalls, 4, "logged-out poll skips aliases and config probes while keeping account discovery")
 
 -- Login transition fetches both aliases and effective config immediately.
 Mock.resetCalls()
@@ -233,6 +267,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
   elseif key == "pangolin config effective --json" then
     cb({ exitCode = 0, stdout = LIVE_CONFIG_JSON, stderr = "" })
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -353,6 +389,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
   elseif argv[2] == "config" and argv[3] == "effective" then
     cb({ exitCode = 0, stdout = LIVE_CONFIG_JSON, stderr = "" })
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -476,6 +514,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
   elseif key == "pangolin config effective --json" then
     cb({ exitCode = 0, stdout = LIVE_CONFIG_JSON, stderr = "" })
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -609,6 +649,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     else
       cb({ exitCode = 0, stdout = secondConfig, stderr = "" })
     end
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -656,6 +698,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
   elseif argv[2] == "config" and argv[3] == "effective" then
     cb({ exitCode = 0, stdout = secondConfig, stderr = "" })
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -699,6 +743,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
   elseif argv[2] == "config" and argv[3] == "effective" then
     cb({ exitCode = 0, stdout = secondConfig, stderr = "" })
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -730,6 +776,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
   elseif argv[2] == "config" and argv[3] == "effective" then
     cb({ exitCode = 0, stdout = secondConfig, stderr = "" })
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -761,6 +809,8 @@ Mock.setRunAsyncHandler(function(argv, cb)
     })
   elseif argv[2] == "list" or argv[2] == "config" then
     cb({ exitCode = 1, stdout = "", stderr = "Status: not logged in\n" })
+  else
+    handleComplete(argv, cb)
   end
   return true
 end)
@@ -793,6 +843,132 @@ Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "companion login 
 Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.companion_auth_managed", "companion login message")
 Mock.setCommandExists("pangolin-client", true)
 
+-- 8c. Multi-account switching: headless switch when disconnected, disconnect-first when connected,
+--     cancelled disconnect aborts switch, ambiguous same-host falls back to terminal, and URL validation.
+local switchedAuth = "Status: logged in\n@ https://pangolin.other.example\n\nUser: other@other.example\nOrg ID: other-team\n"
+local activeAuthForSwitch = LIVE_AUTH_OK
+local switchConnected = false
+local switchDownChecks = 0
+local failPkexecDown = false
+local switchReturnTtyErr = false
+local selectAccountCalls = {}
+
+Mock.setRunAsyncHandler(function(argv, cb)
+  if argv[1] == "/usr/bin/stat" or argv[1] == "/run/current-system/sw/bin/stat" then
+    return handleStat(argv, cb)
+  elseif argv[1] == "/usr/bin/readlink" or argv[1] == "/run/current-system/sw/bin/readlink" then
+    return handleReadlink(argv, cb)
+  elseif argv[1] == "/usr/bin/pkexec" then
+    if failPkexecDown then
+      cb({ exitCode = 126, stdout = "", stderr = "Error executing command as another user: Request dismissed" })
+    else
+      switchConnected = false
+      cb({ exitCode = 1, stdout = "", stderr = "open /dev/tty: no such device or address" })
+    end
+    return true
+  elseif argv[2] == "select" and argv[3] == "account" then
+    table.insert(selectAccountCalls, table.concat(argv, " "))
+    if switchReturnTtyErr then
+      cb({ exitCode = 1, stdout = "", stderr = "open /dev/tty: no such device or address" })
+    else
+      activeAuthForSwitch = switchedAuth
+      cb({ exitCode = 0, stdout = "Switched\n", stderr = "" })
+    end
+    return true
+  elseif argv[2] == "status" and argv[3] == "--json" then
+    if switchDownChecks > 0 then
+      switchDownChecks -= 1
+      cb({ exitCode = 0, stdout = CLI_STATUS_JSON, stderr = "" })
+    elseif switchConnected then
+      cb({ exitCode = 0, stdout = CLI_STATUS_JSON, stderr = "" })
+    else
+      cb({ exitCode = 0, stdout = "No client is currently running\n", stderr = "" })
+    end
+  elseif argv[2] == "auth" and argv[3] == "status" then
+    cb({ exitCode = 0, stdout = activeAuthForSwitch, stderr = "" })
+  elseif argv[2] == "list" and argv[3] == "aliases" then
+    cb({ exitCode = 0, stdout = LIVE_ALIASES, stderr = "" })
+  elseif argv[2] == "config" and argv[3] == "effective" then
+    cb({ exitCode = 0, stdout = LIVE_CONFIG_JSON, stderr = "" })
+  else
+    handleComplete(argv, cb)
+  end
+  return true
+end)
+
+update()
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").activeHost, "https://pangolin.example.com", "starts on first instance")
+
+-- Invalid host URL / account name rejected cleanly.
+Mock.resetCalls()
+selectAccountCalls = {}
+noctalia.state.set("pangolin.cmd", { action = "switch_account", host = "file:///etc/passwd", requestId = "panel-sw-bad1" })
+Mock.assertEq(#selectAccountCalls, 0, "invalid account host blocked")
+Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.invalid_account_host", "invalid host message")
+
+noctalia.state.set("pangolin.cmd", { action = "switch_account", host = "https://pangolin.other.example", account = "-bad", requestId = "panel-sw-bad2" })
+Mock.assertEq(#selectAccountCalls, 0, "invalid account name blocked")
+Mock.assertEq(noctalia.state.get("pangolin.result").message, "result.invalid_account", "invalid account message")
+
+-- Disconnected headless switch runs unprivileged `pangolin select account --host ...` with no pkexec/terminal.
+Mock.resetCalls()
+noctalia.state.set("pangolin.cmd", { action = "switch_account", host = "https://pangolin.other.example/", requestId = "panel-sw-ok" })
+Mock.assertEq(#selectAccountCalls, 1, "disconnected switch invokes select account once")
+Mock.assertEq(selectAccountCalls[1], "pangolin select account --host https://pangolin.other.example", "exact normalized host argv")
+Mock.assertEq(#Mock.runInTerminalCalls, 0, "headless switch opens no terminal")
+Mock.assertEq(noctalia.state.get("pangolin.result").ok, true, "disconnected switch ok")
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").activeHost, "https://pangolin.other.example", "snapshot updated to second instance")
+
+-- Connected switch disconnects via pkexec + pollDownVerify FIRST, then switches account.
+activeAuthForSwitch = LIVE_AUTH_OK
+switchConnected = true
+update()
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").connected, true, "connected on first instance")
+
+selectAccountCalls = {}
+switchDownChecks = 1
+Mock.resetCalls()
+noctalia.state.set("pangolin.cmd", { action = "switch_account", host = "https://pangolin.other.example", requestId = "panel-sw-conn" })
+Mock.assertEq(#selectAccountCalls, 0, "waits for olm shutdown before switching account")
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, true, "busy while waiting for disconnect before switch")
+update() -- finishes pollDownVerify -> runs performSwitch -> refreshes
+Mock.assertEq(#selectAccountCalls, 1, "runs select account once disconnect is verified")
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, false, "busy cleared after disconnect+switch")
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").activeHost, "https://pangolin.other.example", "switched after disconnect")
+Mock.assertEq(noctalia.state.get("pangolin.result").ok, true, "connected switch succeeded")
+Mock.assertEq(#Mock.notifications, 1, "single notification without duplicate disconnect toast")
+
+-- Cancelled pkexec disconnect aborts account switch cleanly.
+activeAuthForSwitch = LIVE_AUTH_OK
+switchConnected = true
+failPkexecDown = true
+update()
+selectAccountCalls = {}
+noctalia.state.set("pangolin.cmd", { action = "switch_account", host = "https://pangolin.other.example", requestId = "panel-sw-cancel" })
+Mock.assertEq(#selectAccountCalls, 0, "cancelled disconnect does not switch account")
+Mock.assertEq(noctalia.state.get("pangolin.result").ok, false, "cancelled disconnect reports error")
+Mock.assertEq(noctalia.state.get("pangolin.snapshot").busy, false, "busy cleared on cancelled disconnect")
+failPkexecDown = false
+switchConnected = false
+update()
+
+-- Ambiguous same-host TTY error falls back to opening interactive `pangolin select account --host ...` in terminal.
+switchReturnTtyErr = true
+Mock.resetCalls()
+noctalia.state.set("pangolin.cmd", { action = "switch_account", host = "https://pangolin.other.example", requestId = "panel-sw-tty" })
+Mock.assertEq(#Mock.runInTerminalCalls, 1, "ambiguous host falls back to terminal picker")
+Mock.assertEq(
+  Mock.runInTerminalCalls[1],
+  "'pangolin' 'select' 'account' '--host' 'https://pangolin.other.example'" .. HOLD_SUFFIX,
+  "terminal fallback passes host filter"
+)
+switchReturnTtyErr = false
+
+-- Interactive select_account opens terminal picker.
+Mock.resetCalls()
+noctalia.state.set("pangolin.cmd", { action = "select_account", requestId = "panel-sel-acct" })
+Mock.assertEq(Mock.runInTerminalCalls[1], "'pangolin' 'select' 'account'" .. HOLD_SUFFIX, "select_account terminal cmd")
+
 -- 9. Missing CLI path clears stale orgId/userEmail/version too.
 Mock.setCommandExists("pangolin", false)
 Mock.resetCalls()
@@ -800,6 +976,8 @@ onConfigChanged()
 snap = noctalia.state.get("pangolin.snapshot")
 Mock.assertEq(snap.installed, false, "missing CLI sets installed=false")
 Mock.assertEq(snap.companionMode, false, "missing CLI clears companionMode")
+Mock.assertEq(snap.activeHost, "", "missing CLI clears activeHost")
+Mock.assertEq(#snap.accountHosts, 0, "missing CLI clears accountHosts")
 Mock.assertEq(snap.orgId, "", "missing CLI clears stale orgId")
 Mock.assertEq(snap.userEmail, "", "missing CLI clears stale userEmail")
 Mock.assertEq(#Mock.runAsyncCalls, 0, "no subprocess spawned when CLI missing")
